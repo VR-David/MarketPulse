@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1160" height="465" viewBox="0 0 1160 465" role="img" aria-labelledby="title description">
+  <title id="title">MarketPulse. От файла до двух сводок в Telegram</title>
+  <desc id="description">Бот получает CSV, Python проверяет таблицу и рассчитывает метрики. Модель может выбрать действие из списка. Последний отчёт хранится в локальном JSON. Кнопки переключают две роли без нового вызова модели.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="7" markerHeight="7" refX="5" refY="3" orient="auto"><path d="M0 0 6 3 0 6z" fill="#739396"/></marker>
+    <style>
+      text{font-family:"Segoe UI",Arial,sans-serif;fill:#17343b}
+      .eyebrow{font-size:14px;letter-spacing:1.55px;fill:#08786b;font-weight:700}
+      .h{font-size:22px;font-weight:700}
+      .b{font-size:17px;fill:#415961}
+      .white{fill:white}
+      .sub{fill:#c5e8e2;font-size:17px}
+      .card{fill:white;stroke:#cfdfdf;stroke-width:1.35}
+      .arr{fill:none;stroke:#739396;stroke-width:2;marker-end:url(#arrow)}
+    </style>
+  </defs>
+  <rect width="1160" height="465" rx="26" fill="#f3f7f6"/>
+  <g transform="translate(36 34)">
+    <rect width="40" height="40" rx="12" fill="#0c776c"/>
+    <path d="M7 22h7l4-11 5 18 4-10h6" stroke="white" fill="none" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round"/>
+    <text class="h" x="54" y="28">MarketPulse</text>
+    <text class="b" x="1088" y="27" text-anchor="end">Один файл · Один расчёт · Две роли</text>
+  </g>
+  <path class="arr" d="M246 188h35"/><path class="arr" d="M534 188h36"/><path class="arr" d="M805 188h37"/>
+  <path class="arr" stroke-dasharray="6 5" d="M414 265v56"/><path class="arr" stroke-dasharray="6 5" d="M695 323v-54"/>
+  <g transform="translate(36 108)">
+    <rect class="card" width="210" height="155" rx="16"/>
+    <text x="20" y="32" class="eyebrow">01   ВХОД</text>
+    <text x="20" y="70" class="h">CSV в Telegram</text>
+    <text x="20" y="103" class="b">Файл менеджера</text><text x="20" y="127" class="b">или пример бота</text>
+  </g>
+  <g transform="translate(286 108)">
+    <rect class="card" width="248" height="155" rx="16"/>
+    <text x="20" y="32" class="eyebrow">02   PYTHON</text>
+    <text x="20" y="70" class="h">Проверка и расчёт</text>
+    <text x="20" y="103" class="b">ДРР, запас, динамика,</text><text x="20" y="127" class="b">риски и точки роста</text>
+  </g>
+  <g transform="translate(575 108)">
+    <rect class="card" width="230" height="155" rx="16"/>
+    <text x="20" y="32" class="eyebrow">03   ЛОКАЛЬНО</text>
+    <text x="20" y="70" class="h">Отчёт в JSON</text>
+    <text x="20" y="103" class="b">Факты и действия</text><text x="20" y="127" class="b">для одного чата</text>
+  </g>
+  <g transform="translate(847 108)">
+    <rect width="277" height="318" rx="16" fill="#103f42"/>
+    <text x="22" y="32" class="eyebrow" style="fill:#8de5cc">04   TELEGRAM</text>
+    <text x="22" y="75" class="h white">Собственник</text>
+    <text x="22" y="106" class="sub">Динамика магазина,</text><text x="22" y="130" class="sub">риск в рублях и рост</text>
+    <path d="M22 158H255" stroke="#3b6467"/>
+    <text x="22" y="198" class="h white">Менеджер</text>
+    <text x="22" y="229" class="sub">Три первых действия,</text><text x="22" y="253" class="sub">товары и расчёты</text>
+    <text x="22" y="292" style="fill:#8de5cc;font-size:15px">Роль меняется кнопкой</text>
+  </g>
+  <g transform="translate(36 326)">
+    <rect width="769" height="100" rx="15" fill="#e1efeb"/>
+    <text x="20" y="32" class="eyebrow">AI ПО ЖЕЛАНИЮ   /   ОДИН ЗАПРОС</text>
+    <text x="20" y="60" class="b">Модель выбирает действие. Python проверяет ответ по списку вариантов.</text>
+    <text x="20" y="84" class="b">Без ключа или при ошибке остаются локальные рекомендации.</text>
+  </g>
+</svg>
