@@ -2,7 +2,7 @@
 
 import csv
 import re
-from datetime import date
+from datetime import date, timedelta
 from fractions import Fraction
 from io import StringIO
 from typing import NamedTuple
@@ -17,6 +17,11 @@ class Row(NamedTuple):
 
 
 REQUIRED = {"date", "sku", "orders", "revenue", "ads", "stock"}
+FIELDS = {
+    "date": "Дата (date)", "sku": "Артикул (sku)", "name": "Название товара (name)",
+    "orders": "Заказы (orders)", "revenue": "Выручка (revenue)",
+    "ads": "Расходы на рекламу (ads)", "stock": "Остаток (stock)",
+}
 INTEGER = r"(?:[0-9]+|[0-9]{1,3}(?:[ \xa0\u202f][0-9]{3})+)"
 
 
@@ -24,16 +29,17 @@ def _number(raw, field):
     money = field in ("revenue", "ads")
     pattern = INTEGER + (r"(?:[.,][0-9]{1,2})?" if money else "")
     if len(raw) > 24 or not re.fullmatch(pattern, raw):
-        kind = "сумма в рублях с точностью до копейки" if money else "целое число"
-        raise ValueError(f"{field} — требуется {kind}, не меньше нуля.")
+        tip = ("Введите сумму в рублях без знака ₽, например 0 или 1250.50."
+               if money else "Укажите целое число от 0 до 1 000 000.")
+        raise ValueError(f"{FIELDS[field]}. {tip}")
     whole, _, decimals = "".join(raw.split()).replace(",", ".").partition(".")
     if money:
         value = int(whole) * 100 + int(decimals.ljust(2, "0"))
         if value > 100_000_000_000:
-            raise ValueError(f"{field} превышает 1 млрд ₽.")
+            raise ValueError(f"{FIELDS[field]}. Проверьте сумму в рублях. Допустимо до 1 млрд ₽.")
         return value
     if int(whole) > 1_000_000:
-        raise ValueError(f"{field} превышает 1 млн шт.")
+        raise ValueError(f"{FIELDS[field]}. Укажите целое число от 0 до 1 000 000.")
     return int(whole)
 
 
@@ -52,33 +58,36 @@ def _read(data):
         header = [s.strip().lower() for s in next(reader, [])]
         missing = REQUIRED.difference(header)
         if missing:
-            raise ValueError("Отсутствуют колонки " + ", ".join(sorted(missing)) + ".")
+            fields = ", ".join(label for key, label in FIELDS.items() if key in missing)
+            raise ValueError(f"Добавьте в таблицу обязательные поля — {fields}. Для заголовков используйте названия в скобках.")
         if "" in header or len(header) != len(set(header)):
-            raise ValueError("Есть пустые или повторяющиеся заголовки.")
+            raise ValueError("Заполните пустые заголовки и уберите повторы. У каждого столбца должно быть своё название.")
         for values in reader:
             if not values:
                 continue
             if len(values) != len(header):
-                raise ValueError(f"Ожидалось полей — {len(header)}, получено — {len(values)}.")
+                raise ValueError(f"В строке {len(values)} полей, а в заголовке {len(header)}. "
+                                 "Проверьте разделители и пустые ячейки.")
             row = dict(zip(header, (s.strip() for s in values)))
             try:
                 day = date.fromisoformat(row["date"])
                 if day.isoformat() != row["date"]:
                     raise ValueError
             except ValueError:
-                raise ValueError("Укажите дату в формате ГГГГ-ММ-ДД.") from None
+                raise ValueError(f"{FIELDS['date']}. Укажите дату в формате ГГГГ-ММ-ДД, например 2026-10-06.") from None
             sku = row["sku"]
             name = (row.get("name") or sku).replace("\xa0", " ").replace("\u202f", " ")
             if not sku or len(sku) > 40 or not sku.isprintable():
-                raise ValueError("Укажите SKU длиной от 1 до 40 символов.")
+                raise ValueError(f"{FIELDS['sku']}. Введите от 1 до 40 символов в одну строку.")
             if len(name) > 80 or not name.isprintable():
-                raise ValueError("Название должно занимать одну строку до 80 символов.")
+                raise ValueError(f"{FIELDS['name']}. Сократите название до 80 символов и уберите переносы строк.")
             products = table.setdefault(day, {})
             if sku in products:
-                raise ValueError(f"Повтор SKU {sku} за {day}.")
+                raise ValueError(f"Артикул {sku} за {day:%d.%m.%Y} встречается повторно. "
+                                 "Сверьте записи и оставьте одну строку с итогами за этот день.")
             skus.add(sku)
             if len(skus) > 100 or len(table) > 31:
-                raise ValueError("Лимит выгрузки — 100 SKU и 31 день.")
+                raise ValueError("Сократите выгрузку до 100 артикулов за период до 31 дня.")
             numbers = (_number(row[k], k) for k in ("orders", "revenue", "ads", "stock"))
             products[sku] = Row(name, *numbers)
     except csv.Error:
@@ -88,13 +97,15 @@ def _read(data):
 
     days = sorted(table)
     if len(days) < 2:
-        raise ValueError("Нужны данные минимум за два дня.")
+        raise ValueError("Для сравнения добавьте данные хотя бы за два дня подряд.")
     if (days[-1] - days[0]).days != len(days) - 1:
-        raise ValueError("Пропущена дата. Загрузите последовательные дни.")
+        gap = next(a + timedelta(days=1) for a, b in zip(days, days[1:]) if (b - a).days > 1)
+        raise ValueError(f"Нет данных за {gap:%d.%m.%Y}. Добавьте пропущенные дни для всех артикулов.")
     for day in days:
         absent = skus.difference(table[day])
         if absent:
-            raise ValueError(f"За {day} нет строки для SKU {min(absent)}.")
+            raise ValueError(f"За {day:%d.%m.%Y} нет строки для артикула {min(absent)}. "
+                             "Проверьте артикул или добавьте строку, даже если заказов не было.")
     return table, days
 
 

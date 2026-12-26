@@ -2,7 +2,8 @@ import json
 import unittest
 from pathlib import Path
 
-from report import prepare, screen, shortages
+from report import prepare, screen, shortages, ad_share
+from telegram_bot import headings
 
 DATA = Path(__file__).resolve().parents[1] / "data"
 
@@ -15,7 +16,9 @@ class Demonstration(unittest.TestCase):
     def test_owner_and_growth(self):
         r = self.r
         self.assertEqual((r["prev_revenue"], r["revenue"], r["orders"]), (100000, 108000, 147))
-        self.assertIn("80 000 ₽ → 68 000 ₽ (-15%)", screen(r, "owner")[0])
+        self.assertIn("80 000 ₽ до 68 000 ₽. Это на 15% меньше", screen(r, "stats")[0])
+        self.assertIn("на 20 000 ₽ больше", screen(r, "owner")[0])
+        self.assertIn("на 12 000 ₽ меньше", screen(r, "owner")[0])
         self.assertEqual([i["sku"] for i in r["items"] if i["growth"]], ["BOX-04"])
         self.assertEqual(sum(bool(i["flags"]) for i in r["items"]), 5)
         for day, expected in [(3, 65000), (5, 135000), (7, 205000)]:
@@ -27,14 +30,14 @@ class Demonstration(unittest.TestCase):
             item = next(i for i in report["items"] if i["sku"] == "TOWEL-02")
             self.assertEqual(item["change"], -50)
             self.assertEqual(item["flags"], flags)
-        self.assertIn("видимость", r["advice"]["actions"]["TOWEL-02"])
+        self.assertIn("место товара в поиске", r["advice"]["actions"]["TOWEL-02"])
         self.assertNotEqual(self.r["advice"]["actions"]["TOWEL-02"], r["advice"]["actions"]["TOWEL-02"])
 
     def test_no_false_alarms(self):
         r = prepare((DATA / "stable.csv").read_bytes())
         self.assertFalse(r["advice"]["actions"])
         self.assertFalse(shortages(r, 7))
-        self.assertIn("Отклонений", screen(r)[0])
+        self.assertIn("Срочных задач нет", screen(r)[0])
 
     def test_every_button_after_save(self):
         report = json.loads(json.dumps(self.r))
@@ -51,3 +54,33 @@ class Demonstration(unittest.TestCase):
                     self.assertLessEqual(len((report["id"] + ":" + command).encode()), 64)
                     todo.append(command)
         self.assertTrue({"owner", "supply.7", "item.11", "all.1"} <= seen)
+
+    def test_plain_language_and_visible_decisions(self):
+        for role in ("owner", "manager"):
+            text, buttons = screen(self.r, role)
+            self.assertLess(len(text), 530)
+            self.assertNotRegex(text, "ДРР|SKU|атрибуци|LAMP-01|BOX-04|По правилам")
+            self.assertIn("полтора дня", text)
+            self.assertIn("Контейнеры для еды", text)
+            self.assertIn("Что стоит продвигать?", [title for row in buttons for title, _ in row])
+        self.assertIn("Из каждых 100 ₽ выручки на рекламу ушло 12,3 ₽", screen(self.r, "stats")[0])
+        self.assertIn("Деньги ещё не потеряны", screen(self.r, "math.5")[0])
+
+    def test_scenario_follows_navigation(self):
+        text, rows = screen(self.r, "supply.9")
+        self.assertIn("9 дней", text)
+        next_view = next(cmd for row in rows for label, cmd in row if label == "Собственник")
+        self.assertIn("ждать поставку 9 дней", screen(self.r, next_view)[0])
+        self.assertEqual(self.r["items"][0]["sku"], "TOWEL-02")
+
+    def test_ruble_examples_near_cutoffs(self):
+        self.assertIn("чуть больше 15", ad_share({"drr": 15.001, "ads": 100}))
+        self.assertIn("посчитать нельзя", ad_share({"drr": None, "ads": 100}))
+        self.assertIn("120 ₽", ad_share({"drr": 120, "ads": 120}))
+
+    def test_heading_offsets_include_surrogate_pairs(self):
+        text = "Склад 📦\nАртикул <01>\n\nПроверьте расход\nСравните суммы."
+        data = text.encode("utf-16-le")
+        titles = [data[e["offset"]*2:(e["offset"]+e["length"])*2].decode("utf-16-le")
+                  for e in headings(text)]
+        self.assertEqual(titles, ["Склад 📦", "Проверьте расход"])

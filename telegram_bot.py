@@ -10,14 +10,27 @@ from urllib.request import Request, urlopen
 from report import prepare, screen
 
 MENU = [
-    [("Рост и риски", "demo:sales"), ("Стабильный день", "demo:stable")],
-    [("Критический запас", "demo:critical"), ("Ошибка в CSV", "demo:invalid")],
-    [("Скачать CSV", "sample")],
+    [("Посмотреть пример сводки", "demo:sales")],
+    [("Обычный день", "demo:stable"), ("Лампы закончились", "demo:critical")],
+    [("Пример ошибки в таблице", "demo:invalid")],
+    [("Скачать образец CSV", "sample")],
 ]
-WELCOME = ("MarketPulse · утренняя сводка\n\n"
-           "Пришлите CSV до 1 МБ или запустите пример. "
-           "В отчёте можно сменить роль, проверить расчёты и выбрать срок поставки.\n\n"
-           "/start — примеры · /last — последний отчёт · /supply 9 — срок в днях")
+WELCOME = ("Что сегодня проверить в магазине?\n\n"
+           "Пришлите таблицу с продажами и остатками в формате CSV до 1 МБ. "
+           "Покажу, что скоро закончится и где стоит проверить рекламу.\n\n"
+           "Нет таблицы под рукой?\nОткройте пример с 12 товарами. "
+           "Последнюю сводку можно вернуть командой /last.")
+
+
+def headings(text):
+    """Telegram считает индексы в UTF-16. Названия из файла остаются обычным текстом."""
+    offset, result = 0, []
+    for block in text.split("\n\n"):
+        first, newline, _ = block.partition("\n")
+        if first and (offset == 0 or newline):
+            result.append({"type": "bold", "offset": offset, "length": len(first.encode("utf-16-le")) // 2})
+        offset += len(block.encode("utf-16-le")) // 2 + 2
+    return result
 
 
 class TelegramError(Exception):
@@ -45,7 +58,8 @@ class Bot:
             raise TelegramError(getattr(e, "code", "сеть")) from None
 
     def send(self, text, buttons=None, edit=None):
-        body = {"chat_id": self.chat, "text": text, "link_preview_options": {"is_disabled": True}}
+        body = {"chat_id": self.chat, "text": text, "entities": headings(text),
+                "link_preview_options": {"is_disabled": True}}
         if buttons:
             body["reply_markup"] = {"inline_keyboard": [
                 [{"text": title, "callback_data": value} for title, value in row] for row in buttons
@@ -150,7 +164,7 @@ class Bot:
             self.save(report, dest)
             self.display(report, "manager")
         except ValueError as exc:
-            self.send(f"Не удалось разобрать файл.\n{exc}\nИсправьте CSV и пришлите повторно.", MENU)
+            self.send(f"Проверьте таблицу\n{exc}\n\nИсправьте CSV и отправьте файл ещё раз.", MENU)
         except OSError:
             self.send("Проверьте доступ к файлам проекта и папке reports.")
 

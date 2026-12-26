@@ -83,31 +83,43 @@ class CsvTests(unittest.TestCase):
     def test_reject_incomplete_history(self):
         for text, reason in [
             (FIRST, "два дня"),
-            (FIRST + FIRST, "Строка 3.*Повтор"),
-            (FIRST + LAST.replace("-05", "-06"), "Пропущена дата"),
-            (FIRST + LAST.replace(",A,", ",B,"), "нет строки"),
+            (FIRST + LAST.replace("-05", "-06"), r"Нет данных за 05\.10\.2026.*Добавьте"),
+            (FIRST + LAST.replace(",A,", ",B,"), r"04\.10\.2026.*артикула B.*добавьте строку"),
         ]:
             with self.subTest(text=text), self.assertRaisesRegex(ValueError, reason):
                 analyze((HEADER + text).encode())
 
+    def test_duplicate_identifies_article_day_and_fix(self):
+        rows = [LAST.replace(",A,", f",BOX-{j},") for j in range(36)]
+        with self.assertRaises(ValueError) as err:
+            analyze((HEADER + "".join(rows) + rows[-1]).encode())
+        text = str(err.exception)
+        self.assertIn("Строка 38. Артикул BOX-35 за 05.10.2026", text)
+        self.assertIn("оставьте одну строку", text)
+        self.assertNotIn("sku", text.lower())
+
+    def test_missing_header_mentions_column_names(self):
+        with self.assertRaisesRegex(ValueError, r"Строка 1.*Расходы на рекламу \(ads\).*названия в скобках"):
+            analyze(HEADER.replace("ads,", "").encode())
+
     def test_invalid_values_report_row(self):
         for invalid in ("nan", "inf", "1e10", "-1", "", "1.123", "12 34", "1000000000.01"):
-            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "Строка 3.*revenue"):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, r"Строка 3.*Выручка \(revenue\)"):
                 analyze((HEADER + FIRST + LAST.replace("1000", invalid)).encode())
         for invalid in ("0.1", "1000001", "-1"):
-            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "Строка 3.*stock"):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, r"Строка 3.*Остаток \(stock\)"):
                 analyze((HEADER + FIRST + LAST.replace("90", invalid)).encode())
 
     def test_reject_bad_columns_and_date(self):
         for changed in (HEADER.replace("ads,", ""), HEADER.strip() + ",other\n", "date,sku,orders,revenue,ads,ads,stock\n"):
             with self.assertRaises(ValueError):
                 analyze((changed + FIRST + LAST).encode())
-        with self.assertRaisesRegex(ValueError, "Строка 3.*дату"):
+        with self.assertRaisesRegex(ValueError, r"Строка 3.*Дата \(date\).*ГГГГ-ММ-ДД"):
             analyze((HEADER + FIRST + LAST.replace("-05", "-32")).encode())
         with self.assertRaisesRegex(ValueError, "Строка 3.*кавычки"):
             analyze((HEADER + FIRST + '"' + LAST).encode())
 
     def test_limit_products(self):
         rows = "".join(FIRST.replace(",A,", f",{i},") for i in range(101))
-        with self.assertRaisesRegex(ValueError, "100 SKU"):
+        with self.assertRaisesRegex(ValueError, "100 артикулов"):
             analyze((HEADER + rows).encode())

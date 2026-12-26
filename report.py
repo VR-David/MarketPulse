@@ -7,13 +7,12 @@ from engine import analyze, forecast
 
 
 LEVELS = tuple(OPTIONS)
-TITLES = {
-    "sold_out": "товар закончился", "critical": "запаса меньше 3 дней",
-    "ad_waste": "расходы без выручки", "high_drr": "ДРР выше 15%",
-    "drop": "падение заказов от 30%", "low": "запаса меньше недели",
+MONTHS = "января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split()
+MODES = {
+    "rules": "Бот подобрал советы по правилам магазина без обращения к ИИ.",
+    "ai": "ИИ помог выбрать действия. Все суммы и сроки рассчитал бот по таблице.",
+    "fallback": "Не удалось получить проверенный ответ ИИ. Бот подобрал советы по правилам магазина.",
 }
-MODES = {"rules": "По правилам", "ai": "Выбор действий с AI",
-         "fallback": "AI не ответил или ответ отклонён · по правилам"}
 
 
 def priority(item):
@@ -41,53 +40,81 @@ def cash(x):
     return num(x, 2) + " ₽"
 
 
-def pct(x):
-    return "нет базы" if x is None else num(x, 2) + "%"
+def plural(n, one, few, many):
+    if n != int(n):
+        return few
+    if 11 <= n % 100 <= 14:
+        return many
+    return {1: one, 2: few, 3: few, 4: few}.get(n % 10, many)
 
 
-def diff(new, old):
-    if not old:
-        return "с нулевой базы" if new else "без изменений"
-    return ("+" if new > old else "") + pct(100 * (new - old) / old)
+def duration(n):
+    if n == 1.5:
+        return "полтора дня"
+    return f"{num(n, 2)} {plural(n, 'день', 'дня', 'дней')}"
 
 
-def label(i):
-    return i["sku"] if i["sku"] == i["name"] else f'{i["name"]} · {i["sku"]}'
+def orders(n):
+    return f"{num(n)} {plural(n, 'заказ', 'заказа', 'заказов')}"
+
+
+def day(r, previous=False):
+    d = date.fromisoformat(r["date"])
+    if previous:
+        d = d.fromordinal(d.toordinal() - 1)
+    return f"{d.day} {MONTHS[d.month-1]}"
+
+
+def ad_share(i):
+    x = i["drr"]
+    if x is None:
+        return "Выручки нет, поэтому долю расходов на рекламу посчитать нельзя."
+    if not i["ads"]:
+        return "Расходов на рекламу не было."
+    if 15 < x < 15.05:
+        return "На рекламу ушло чуть больше 15 ₽ из каждых 100 ₽ выручки."
+    if 0 < x < .05:
+        return "На рекламу ушло меньше 10 копеек из каждых 100 ₽ выручки."
+    if x > 100:
+        return f'На каждые 100 ₽ выручки потратили {num(x)} ₽ на рекламу.'
+    return f'Из каждых 100 ₽ выручки на рекламу ушло {num(x)} ₽.'
+
+
+def stock_fact(i):
+    if not i["stock"]:
+        return "На складе ничего не осталось."
+    if i["cover"] is None:
+        return f'В наличии {i["stock"]} шт. Без заказов срок рассчитать нельзя.'
+    span = duration(round(i["cover"], 2)) if i["cover"] >= 1 else "неполный день"
+    return f'Остаток — {i["stock"]} шт. Этого хватит на {span}.'
+
+
+def change_in_orders(i):
+    now, prev = i["orders"], i["prev_orders"]
+    if i["window_days"] == 2:
+        return f'{orders(now)}. Днём ранее — {prev}.'
+    first = i["window_orders"] - prev - now
+    before = f"по {prev} в день" if first == prev else f"{first} и {prev}"
+    return f'{orders(now)}. В предыдущие два дня — {before}.'
 
 
 def summary(i):
-    lines = []
-    for flag in i["flags"]:
-        if flag == "sold_out":
-            lines.append("остаток 0 шт.")
-        elif flag in ("critical", "low"):
-            lines.append(f'{i["stock"]} шт. на {num(i["cover"], 2)} дн.')
-        elif flag == "ad_waste":
-            lines.append(f'реклама {cash(i["ads"])} при нулевой выручке')
-        elif flag == "high_drr":
-            lines.append(f'ДРР {pct(i["drr"])} при пороге 15%')
-        elif flag == "drop":
-            lines.append(f'заказы {pct(i["change"])}')
-    return " · ".join(lines) or ("кандидат на тест" if i["growth"] else "без сигналов")
-
-
-def contribution(r):
-    """Находим вклад в изменение выручки, не приписывая товару причину."""
-    new, old = r["revenue"], r["prev_revenue"]
-    if len(r["items"]) < 2:
-        return ""
-    def delta(i):
-        return round(i["revenue"] - i["prev_revenue"], 2)
-    item = (max if new >= old else min)(r["items"], key=delta)
-    change = delta(item)
-    if not change:
-        return ""
-    rest = round(new - item["revenue"], 2)
-    prev = round(old - item["prev_revenue"], 2)
-    money = ("+" if change > 0 else "") + cash(change)
-    title = "Что скрывает рост" if new > old and rest < prev else "Вклад в динамику"
-    return (f'\n\n{title}\n{label(item)}  {money}\n'
-            f'Остальные вместе  {cash(prev)} → {cash(rest)} ({diff(rest, prev)})')
+    """Только главная причина. В карточке доступны все три показателя."""
+    flags = i["flags"]
+    if "sold_out" in flags or "critical" in flags:
+        return stock_fact(i)
+    if "ad_waste" in flags:
+        what = "Заказов нет" if not i["orders"] else "Выручки нет"
+        return f'{what}, а на рекламу потратили {cash(i["ads"])}.'
+    if "low" in flags:
+        return stock_fact(i)
+    if "high_drr" in flags:
+        return ad_share(i) + " Ориентир — 15 ₽."
+    if "drop" in flags:
+        return change_in_orders(i)
+    if i["growth"]:
+        return "Заказов стало больше. Можно проверить, поможет ли реклама."
+    return "Срочных действий нет."
 
 
 def shortages(r, days):
@@ -99,69 +126,176 @@ def shortages(r, days):
     return sorted(result, key=lambda row: -row[2])
 
 
-def headline(r, owner):
-    day = date.fromisoformat(r["date"]).strftime("%d.%m.%Y")
-    problems = [i for i in r["items"] if i["flags"]]
-    ideas = [i for i in r["items"] if i["growth"]]
-    actions = r["advice"]["actions"]
-    if owner:
-        text = (f'Собственник  /  {day}\n\n'
-                f'Выручка  {cash(r["revenue"])} ({diff(r["revenue"], r["prev_revenue"])} за день)\n'
-                f'Заказы  {r["orders"]} ({diff(r["orders"], r["prev_orders"])})\n'
-                f'Реклама  {cash(r["ads"])} · ДРР {pct(r["drr"])}')
-        text += contribution(r)
-        risk = shortages(r, 5)
-        if risk:
-            total = sum(v for _, _, v in risk)
-            text += (f'\n\nЕсли поставка через 5 дней\nПод риском около {cash(total)} выручки '
-                     f'при прежнем темпе и цене. Больше всего — {risk[0][0]["sku"]}.')
-        if problems:
-            text += f'\n\nТребуют проверки {len(problems)} из {len(r["items"])} товаров.'
+def advice(r, i):
+    # При открытии сохранённого отчёта без ИИ используем актуальные формулировки.
+    if r["advice"]["mode"] != "ai":
+        if i["flags"]:
+            return OPTIONS[min(i["flags"], key=LEVELS.index)][0]
+        if i["growth"]:
+            return OPTIONS["growth"][0]
+    return r["advice"]["actions"].get(i["sku"], "")
+
+
+def revenue_change(r):
+    amount = round(r["revenue"] - r["prev_revenue"], 2)
+    if not amount:
+        return f'Столько же, сколько {day(r, True)}.'
+    direction = "больше" if amount > 0 else "меньше"
+    pct = 100 * abs(amount) / r["prev_revenue"] if r["prev_revenue"] else None
+    percent = f" ({num(pct)}%)" if pct and pct >= 0.05 else ""
+    return f'На {cash(abs(amount))}{percent} {direction}, чем {day(r, True)}.'
+
+
+def contribution(r):
+    def delta(i):
+        return round(i["revenue"] - i["prev_revenue"], 2)
+
+    def difference(value):
+        if not value:
+            return "без изменений"
+        return f'на {cash(abs(value))} ' + ("больше" if value > 0 else "меньше")
+
+    if len(r["items"]) < 2:
+        return ""
+    top = (max if r["revenue"] >= r["prev_revenue"] else min)(r["items"], key=delta)
+    if not delta(top):
+        return ""
+    rest = round(r["revenue"] - r["prev_revenue"] - delta(top), 2)
+    return (f'\n\nКак изменилась выручка по товарам\n'
+            f'{top["name"]} — {difference(delta(top))}.\n'
+            f'Остальные товары вместе — {difference(rest)}.')
+
+
+def risk_total(rows):
+    return cash(round(sum(x[2] for x in rows), 2))
+
+
+def owner_text(r, days):
+    text = (f'Собственник · {day(r)}\n\nВыручка за день — {cash(r["revenue"])}\n'
+            f'{revenue_change(r)}' + contribution(r))
+    rows = shortages(r, days)
+    if rows:
+        text += "\n\nКакие поставки ускорить"
+        for i, qty, value in rows[:2]:
+            span = round(i["cover"], 2)
+            state = "нет на складе" if not i["stock"] else (
+                f"хватит на {duration(span)}" if span >= 1 else "запаса меньше чем на день")
+            text += f'\n{i["name"]} — {state}.'
+        if len(rows) > 2:
+            text += f"\nЕщё позиций с нехваткой — {len(rows)-2}."
+        if any(v for _, _, v in rows):
+            text += (f'\n\nЕсли ждать поставку {duration(days)}\n'
+                     f'Из-за нехватки товара можем недополучить около {risk_total(rows)} выручки.')
+    elif not any(i["flags"] for i in r["items"]):
+        text += "\n\nСрочных проблем с запасами, рекламой и заказами нет."
     else:
-        text = f'Менеджер  /  {day}\nНа проверке — {len(problems)} из {len(r["items"])} товаров'
-        if problems:
-            text += "\n\nС чего начать"
-        for k, item in enumerate(problems[:3], 1):
-            text += f'\n\n{k}. {label(item)}\n{summary(item)}\n→ {actions[item["sku"]]}'
-        if len(problems) > 3:
-            text += f"\n\nЕщё на проверке — {len(problems) - 3}. Откройте «Все товары»."
+        text += "\n\nОткройте задачи менеджера, чтобы проверить товары."
+    return text
+
+
+def manager_text(r, problems):
+    text = f'Менеджер · {day(r)}'
     if not problems:
-        text += "\n\nОтклонений по заданным правилам нет."
-    if ideas:
-        i = ideas[0]
-        text += (f'\n\nТочка роста · {label(i)}\nЗаказы +{pct(i["change"])} к среднему за 2 дня, '
-                 f'ДРР {pct(i["drr"])}, запас на {num(i["cover"])} дн.\n')
-        text += ("Проверить маржу и согласовать лимит на тест продвижения." if owner else actions[i["sku"]])
-        if len(ideas) > 1:
-            text += f"\nДругих кандидатов — {len(ideas) - 1}."
-    return text + "\n\n" + MODES[r["advice"]["mode"]]
+        return text + "\n\nСрочных задач нет. Заказы, расходы на рекламу и остатки в пределах заданных условий."
+    count = len(r["items"])
+    text += f'\nНужно проверить {len(problems)} из {count} товаров.' if count > 1 else "\nПроверьте этот товар."
+    if len(problems) > 3:
+        text += " Начните с трёх."
+    for k, i in enumerate(problems[:3], 1):
+        text += f'\n\n{k}. {i["name"]}\n{summary(i)}\n{advice(r, i)}'
+    return text
+
+
+def stats(r):
+    text = (f'Продажи за {day(r)}\n\nСколько продали\n'
+            f'{day(r, True)} — {cash(r["prev_revenue"])}, {orders(r["prev_orders"])}.\n'
+            f'{day(r)} — {cash(r["revenue"])}, {orders(r["orders"])}.')
+    if r["prev_revenue"] and r["revenue"] != r["prev_revenue"]:
+        pct = 100 * abs(r["revenue"] - r["prev_revenue"]) / r["prev_revenue"]
+        direction = "выше" if r["revenue"] > r["prev_revenue"] else "ниже"
+        text += f'\nВыручка {direction} на {num(pct, 2)}%.'
+    if len(r["items"]) > 1:
+        top = max(r["items"], key=lambda i: abs(i["revenue"] - i["prev_revenue"]))
+        old, new = round(r["prev_revenue"] - top["prev_revenue"], 2), round(r["revenue"] - top["revenue"], 2)
+        if top["revenue"] != top["prev_revenue"]:
+            text += (f'\n\nБольше всего изменилась выручка по товару «{top["name"]}»\n'
+                     f'Было {cash(top["prev_revenue"])}, стало {cash(top["revenue"])}.\n'
+                     f'Остальные товары вместе — с {cash(old)} до {cash(new)}.')
+            if old and old != new:
+                text += f' Это на {num(100*abs(new-old)/old)}% ' + ('меньше.' if new < old else 'больше.')
+    text += (f'\n\nРасходы на рекламу — {cash(r["ads"])}\n{ad_share(r)}'
+             '\n\nВыручка и прибыль\nВыручка — сумма продаж. Чтобы узнать прибыль, '
+             'нужно вычесть закупку, доставку, комиссии и другие расходы. В файле есть только расходы на рекламу.'
+             '\n\nКак подготовлена сводка\n' + MODES[r["advice"]["mode"]])
+    return text
 
 
 def detail(r, index):
     i = r["items"][index]
-    reasons = [TITLES[flag] for flag in i["flags"]]
+    label = i["name"]
+    if label != i["sku"]:
+        label += f'\nАртикул {i["sku"]}'
+    text = f'{label}\n\nЗаказы за {day(r)}\n{change_in_orders(i)}'
+    if i["change"] is not None and i["change"]:
+        direction = "больше" if i["change"] > 0 else "меньше"
+        base = " среднего за эти два дня" if i["window_days"] == 3 else ", чем днём ранее"
+        text += f' Это на {num(abs(i["change"]), 1)}% {direction}{base}.'
+    if "sold_out" in i["flags"] and "drop" in i["flags"]:
+        text += "\nБез товара на складе трудно понять, упал ли спрос."
+    text += f'\n\nНа сколько хватит товара\n{stock_fact(i)}'
+    if i["avg"]:
+        text += (f' За {duration(i["window_days"])} продали {i["window_orders"]} шт., '
+                 f'в среднем {num(i["avg"], 2)} в день.')
+    text += f'\n\nРеклама за {day(r)}\nПотратили {cash(i["ads"])} при выручке {cash(i["revenue"])}. {ad_share(i)}'
+    if "high_drr" in i["flags"]:
+        text += " Ориентир магазина — 15 ₽ из 100 ₽."
     if i["growth"]:
-        reasons.append("заказы растут, доля рекламы низкая, есть запас для теста")
-    n = i["window_days"]
-    text = (f'{label(i)}\n{", ".join(reasons) or "Нет отклонений"}\n\n'
-            f'Заказы за последний день — {i["orders"]}\n'
-            f'База за предыдущие {n-1} дн. — {num(i["baseline"])} в день\n'
-            f'Динамика  {diff(i["orders"], i["baseline"])}\n\n'
-            f'Реклама / выручка\n{cash(i["ads"])} / {cash(i["revenue"])}')
-    text += f' → {pct(i["drr"])}' if i["revenue"] else "\nПри нулевой выручке ДРР не определена."
-    text += (f'\n\nТемп за {n} дн.\n{i["window_orders"]} / {n} ≈ {num(i["avg"], 2)} шт. в день\n'
-             f'Остаток — {i["stock"]} шт.')
-    text += f' ≈ {num(i["cover"], 2)} дн.' if i["avg"] else "\nБез продаж срок не оценить."
-    if i["growth"]:
-        previous = (i["window_cents"] / 100 - i["revenue"]) / (i["window_orders"] - i["orders"])
-        text += (f'\n\nСредняя цена заказа  {cash(previous)} → {cash(i["revenue"]/i["orders"])}. '
-                 "ДРР до 10% все три дня.\n\n"
-                 "Гипотеза. Привлечём дополнительные заказы без скидки. "
-                 "Сравните заказы и расходы с контрольным периодом. "
-                 "Остановите тест при превышении согласованной ДРР.")
-    if i["sku"] in r["advice"]["actions"]:
-        text += "\n\n→ " + r["advice"]["actions"][i["sku"]]
+        text += ("\n\nПочему стоит попробовать рекламу\nЗаказов стало больше при достаточном запасе. "
+                 "Три дня подряд на рекламу уходило не больше 10 ₽ из каждых 100 ₽ выручки.")
+    if action := advice(r, i):
+        text += "\n\nЧто сделать\n" + action
+        if i["growth"]:
+            text += " Сравните заказы до и после теста. Остановите рекламу, если исчерпали бюджет."
     return text
+
+
+def supply(r, days, page, explain=False):
+    rows = shortages(r, days)
+    if not rows:
+        text = f'Поставка через {duration(days)}\n\nПри прежнем темпе продаж запаса хватит до поставки.'
+        if any(i["cover"] is None for i in r["items"]):
+            text = (f'Поставка через {duration(days)}\n\nПо товарам с продажами нехватки не ожидается.'
+                    '\nПо товарам без заказов данных для прогноза нет.')
+        return text, []
+    if explain:
+        text = (f'Откуда взялись {risk_total(rows)}\n\n'
+                'Берём среднюю выручку за день и умножаем на время, когда товара уже не будет на складе.')
+    else:
+        text = f'Поставка через {duration(days)}\nЭти товары закончатся раньше или уже закончились.'
+    for i, qty, amount in rows[page*4:page*4+4]:
+        text += f'\n\n{i["name"]}\n'
+        if explain:
+            gap = days - i["cover"]
+            daily = i["window_cents"] / (100 * i["window_days"])
+            gap_text = duration(round(gap, 2)) if gap >= 0.01 else "меньше суток"
+            text += (f'Без товара — {gap_text}. В среднем за день продавали на {cash(round(daily,2))}.\n'
+                     f'Можем недополучить около {cash(round(amount) if amount >= 1 else amount)}.')
+        else:
+            text += f'На складе {i["stock"]} шт. До поставки может не хватить {qty} шт.'
+    if explain:
+        text += (f'\n\nИтого за {duration(days)} — около {risk_total(rows)}\n'
+                 'Это возможная выручка при прежнем спросе и ценах. Деньги ещё не потеряны. '
+                 'Если привезти товар раньше, часть заказов можно сохранить.')
+    else:
+        text += (f'\n\nСколько выручки можем недополучить\nОколо {risk_total(rows)} за {duration(days)}, '
+                 'если спрос и цены останутся прежними.')
+    prefix = "math" if explain else "supply"
+    buttons = page_nav(page, len(rows), f"{prefix}.{days}", size=4)
+    if explain:
+        buttons.append([("К прогнозу поставки", f"supply.{days}")])
+    else:
+        buttons.append([("Как посчитали сумму?", f"math.{days}")])
+    return text, buttons
 
 
 def page_nav(page, count, prefix, size=6):
@@ -174,47 +308,66 @@ def page_nav(page, count, prefix, size=6):
 
 
 def screen(r, view="manager"):
-    """Возвращает обычный текст и строки кнопок (подпись, команда)."""
-    action, *params = view.split(".")
+    """Срок передаём в кнопках текущего сообщения, не меняя исходный отчёт."""
+    command, _, selected = view.partition("~")
+    action, *params = command.split(".")
     numbers = [int(p) for p in params] + [0]
     pos = numbers[0]
-    buttons = []
+    days = pos if action in ("supply", "math") else int(selected or 5)
+    if not 1 <= days <= 60 or min(numbers) < 0:
+        raise ValueError("Укажите срок от 1 до 60 дней.")
     items = r["items"]
+    problems = [i for i in items if i["flags"]]
+    ideas = [i for i in items if i["growth"]]
+    buttons = []
     if action in ("owner", "manager"):
-        text = headline(r, action == "owner")
-        if action == "manager":
-            for k, i in enumerate(items[:3]):
-                if i["flags"]:
-                    buttons.append([(f'Почему · {i["sku"]}', f"item.{k}")])
-        for k, i in enumerate(items):
-            if i["growth"]:
-                buttons.append([(f'Гипотеза · {i["sku"]}', f'item.{k}')])
-                break
-    elif action == "all":
-        text = "Все товары · нажмите на SKU для проверки расчётов"
-        for k, i in enumerate(items[pos*6:pos*6+6], pos*6):
-            text += f'\n\n{label(i)}\n{summary(i)}'
-            buttons.append([(i["sku"], f"item.{k}")])
-        buttons += page_nav(pos, len(items), "all")
-    elif action == "item":
+        if action == "owner":
+            text = owner_text(r, days)
+            rows = shortages(r, days)
+            if rows and any(v for _, _, v in rows):
+                buttons.append([(f"Откуда {risk_total(rows)}?", f"math.{days}")])
+            buttons.append([("Продажи и реклама", "stats")])
+        else:
+            text = manager_text(r, problems)
+            if problems:
+                buttons.append([(f"Все задачи ({len(problems)})", "tasks.0")])
+        if ideas:
+            i = ideas[0]
+            text += f'\n\nЧто стали заказывать чаще\n{i["name"]} — {change_in_orders(i)}'
+            if len(ideas) == 1:
+                buttons.append([("Что стоит продвигать?", f"item.{items.index(ideas[0])}")])
+            else:
+                buttons.append([("Что стоит продвигать?", "ideas.0")])
+        buttons.append([("Хватит ли запаса?", f"supply.{days}"), ("Все товары", "all.0")])
+        if r["advice"]["mode"] == "fallback":
+            text += "\n\nИИ недоступен. Бот выбрал советы по правилам магазина."
+    elif action in ("all", "tasks", "ideas"):
+        pool = {"all": items, "tasks": problems, "ideas": ideas}[action]
+        text = {"all": "Все товары", "tasks": "Что проверить", "ideas": "Что стоит продвигать"}[action]
+        text += " · " + day(r) + "\nНажмите на название, чтобы увидеть расчёт и совет."
+        for k, i in enumerate(pool[pos*6:pos*6+6], pos*6):
+            text += f'\n\n{k+1}. {i["name"]}\n{summary(i)}'
+            buttons.append([(f'{k+1}. {i["name"][:32]}', f"item.{items.index(i)}")])
+        buttons += page_nav(pos, len(pool), action)
+    elif action == "item" and pos < len(items):
         text = detail(r, pos)
-        buttons.append([("‹ К списку", f"all.{pos//6}")])
-    elif action == "supply" and 1 <= pos <= 60:
-        page = numbers[1]
-        rows = shortages(r, pos)
-        text = (f'До поставки · {pos} дн.\n'
-                f'Выручка под риском ≈ {cash(sum(x[2] for x in rows))}\n'
-                f'Дефицит по товарам — {sum(x[1] for x in rows)} шт.')
-        for i, qty, value in rows[page*6:page*6+6]:
-            text += f'\n\n{label(i)}\nНе хватит {qty} шт. · ≈ {cash(value)}'
-        if not rows:
-            text += "\n\nПри текущем темпе дефицита не ожидается."
-        text += ("\n\nСценарий без промежуточных поставок. Берём средний темп и цену заказа. "
-                 "Штуки округляем вверх, выручку считаем до округления. Свой срок — /supply 9.")
-        buttons += page_nav(page, len(rows), f"supply.{pos}")
-        buttons.append([(f"{n} дн.", f"supply.{n}") for n in (3, 5, 7)])
+        buttons.append([("Все товары", f"all.{pos//6}")])
+    elif action in ("supply", "math") and params:
+        text, buttons = supply(r, days, numbers[1], action == "math")
+        if action == "supply":
+            buttons.append([(duration(n), f"supply.{n}") for n in (3, 5, 7)])
+            text += "\n\nВыберите другой срок ниже или отправьте /supply 9 для расчёта на 9 дней."
+    elif action == "stats":
+        text = stats(r)
     else:
-        raise ValueError("Неизвестный раздел.")
-    buttons += [[("Собственник", "owner"), ("Менеджер", "manager")],
-                [("Все товары", "all.0"), ("До поставки", "supply.5")]]
+        raise ValueError("Сводка изменилась. Откройте её заново командой /last.")
+    if action == "owner":
+        buttons.append([("Задачи менеджера", "manager")])
+    elif action == "manager":
+        buttons.append([("Итоги для собственника", "owner")])
+    else:
+        buttons.append([("Собственник", "owner"), ("Менеджер", "manager")])
+    if days != 5:
+        buttons = [[(label, cmd if cmd.startswith(("math.", "supply.")) else f"{cmd}~{days}")
+                    for label, cmd in row] for row in buttons]
     return text, buttons
