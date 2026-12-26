@@ -3,6 +3,8 @@
 !.env.example
 reports/
 .venv/
+.venv-ai/
+*.gguf
 __pycache__/
 *.pyc
 .DS_Store

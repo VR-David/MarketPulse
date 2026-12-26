@@ -1,42 +1,44 @@
 """Выбор следующего действия. Модель не может изменить цифры или добавить свой текст."""
 
 import json
+import subprocess
 from http.client import HTTPException
 from pathlib import Path
 from urllib.request import Request, urlopen
 
 DEFAULT_MODEL = "gpt-6-luna"
+LOCAL_MODEL = "Qwen2.5-0.5B-Instruct-Q4_K_M"
 
-# Порядок сигналов задаёт приоритет. Первый вариант работает и без сети.
+# Первый подходящий сигнал задаёт границы выбора. Первый совет работает без ИИ.
 OPTIONS = {
-    "sold_out": (
-        "Уточните, когда закончился товар и когда будет поставка.",
-        "Узнайте, когда товар закончился и можно ли привезти его раньше.",
-    ),
-    "critical": (
-        "Узнайте, можно ли привезти товар раньше.",
-        "Уточните, сколько товара уже в пути и когда он прибудет.",
-    ),
-    "ad_waste": (
-        "Проверьте, все ли заказы попали в отчёт.",
-        "Проверьте, на какой товар ведёт ссылка в рекламе.",
-    ),
-    "low": (
-        "Проверьте, хватит ли товара до следующей поставки.",
-        "Узнайте, можно ли привезти часть партии раньше.",
-    ),
-    "high_drr": (
-        "Проверьте, по каким запросам реклама приносит мало заказов.",
-        "Сравните затраты на один заказ по рекламным кампаниям.",
-    ),
-    "drop": (
-        "Проверьте, менялись ли цена и место товара в поиске.",
-        "Сравните цену и место товара в поиске до и после спада.",
-    ),
-    "growth": (
-        "Проверьте прибыль с продажи и задайте лимит на тест рекламы.",
-        "Оцените прибыль с продажи и задайте лимит на тест объявления.",
-    ),
+    "sold_out": {
+        "срок поставки": "Уточните, когда закончился товар и когда будет поставка.",
+        "ускорение поставки": "Узнайте, когда товар закончился и можно ли привезти его раньше.",
+    },
+    "critical": {
+        "ускорение поставки": "Узнайте, можно ли привезти товар раньше.",
+        "товар в пути": "Уточните, сколько товара уже в пути и когда он прибудет.",
+    },
+    "ad_waste": {
+        "учёт заказов": "Проверьте, все ли заказы попали в отчёт.",
+        "сроки учёта": "Сверьте даты списания рекламы и поступления заказов в отчёт.",
+    },
+    "low": {
+        "запас": "Проверьте, хватит ли товара до следующей поставки.",
+        "частичная поставка": "Узнайте, можно ли привезти часть партии раньше.",
+    },
+    "high_drr": {
+        "запросы": "Проверьте, по каким запросам реклама приносит мало заказов.",
+        "кампании": "Сравните затраты на один заказ по рекламным кампаниям.",
+    },
+    "drop": {
+        "цена": "Проверьте, менялись ли цена и место товара в поиске.",
+        "показы": "Проверьте, как изменились показы и переходы на карточку.",
+    },
+    "growth": {
+        "лимит": "Проверьте прибыль с продажи и задайте лимит на тест рекламы.",
+        "тест запроса": "Сверьте маржу и протестируйте один поисковый запрос с дневным лимитом.",
+    },
 }
 
 
@@ -44,15 +46,23 @@ def _options(item):
     for signal, actions in OPTIONS.items():
         if signal in item["flags"] or (signal == "growth" and item["growth"]):
             return actions
-    return ("Продолжайте наблюдение.",)
+    return {"наблюдение": "Продолжайте наблюдение."}
+
+
+def default_action(item):
+    return next(iter(_options(item).values()))
 
 
 def _query(batch, key, model):
-    prompt = Path(__file__).with_name("prompts").joinpath("advice.txt").read_text("utf-8")
     cases = {}
     for i, item in enumerate(batch):
         case = {k: item[k] for k in ("flags", "growth", "orders", "change", "cover", "drr", "ads")}
-        cases[str(i)] = dict(case, options=_options(item))
+        options = _options(item)
+        cases[str(i)] = dict(case, options=list(options if model == LOCAL_MODEL else options.values()))
+    if model == LOCAL_MODEL:
+        from local_ai import query
+        return query(cases)
+    prompt = Path(__file__).with_name("prompts").joinpath("advice.txt").read_text("utf-8")
     payload = {
         "model": model, "store": False,
         "messages": [
@@ -87,9 +97,9 @@ def _unique_keys(pairs):
 
 def advise(items: list[dict], api_key: str = "", model: str = DEFAULT_MODEL) -> dict:
     """Сначала подготовить весь отчёт локально. При ошибке сохранить эти рекомендации."""
-    actions = {item["sku"]: _options(item)[0] for item in items}
+    actions = {item["sku"]: default_action(item) for item in items}
     result = {"mode": "rules", "actions": actions, "usage": {}}
-    if not api_key or not items:
+    if not items or (not api_key and model != LOCAL_MODEL):
         return result
     batch = items[:15]
     try:
@@ -105,13 +115,17 @@ def advise(items: list[dict], api_key: str = "", model: str = DEFAULT_MODEL) -> 
             raise ValueError("Изменился состав товаров.")
         selected = {}
         for i, item in enumerate(batch):
-            index = picks[str(i)]
+            pick = picks[str(i)]
             options = _options(item)
-            if type(index) is not int or index not in range(len(options)):
+            if model == LOCAL_MODEL and isinstance(pick, str) and pick in options:
+                selected[item["sku"]] = options[pick]
+            elif model != LOCAL_MODEL and type(pick) is int and pick in range(len(options)):
+                selected[item["sku"]] = list(options.values())[pick]
+            else:
                 raise ValueError("Недопустимое действие.")
-            selected[item["sku"]] = options[index]
         actions.update(selected)
         result["mode"] = "ai"
-    except (OSError, HTTPException, ValueError, KeyError, TypeError, IndexError, AttributeError, RecursionError):
+    except (OSError, HTTPException, subprocess.SubprocessError, ValueError, KeyError,
+            TypeError, IndexError, AttributeError, RecursionError):
         result["mode"] = "fallback"
     return result

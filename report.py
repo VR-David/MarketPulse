@@ -2,7 +2,7 @@
 from datetime import date
 from secrets import token_hex
 
-from advisor import DEFAULT_MODEL, OPTIONS, advise
+from advisor import DEFAULT_MODEL, LOCAL_MODEL, OPTIONS, advise, default_action
 from engine import analyze, comparisons, forecast
 
 
@@ -26,7 +26,7 @@ def prepare(data, key="", model=DEFAULT_MODEL):
     items = sorted(report["items"], key=priority)
     report["items"] = items
     report["advice"] = advise([i for i in items if i["flags"] or i["growth"]], key, model)
-    if key:
+    if key or model == LOCAL_MODEL:
         report["advice"]["model"] = model
     return report
 
@@ -141,11 +141,8 @@ def shortages(r, days):
 
 def advice(r, i):
     # При открытии сохранённого отчёта без ИИ используем актуальные формулировки.
-    if r["advice"]["mode"] != "ai":
-        if i["flags"]:
-            return OPTIONS[min(i["flags"], key=LEVELS.index)][0]
-        if i["growth"]:
-            return OPTIONS["growth"][0]
+    if r["advice"]["mode"] != "ai" and (i["flags"] or i["growth"]):
+        return default_action(i)
     return r["advice"]["actions"].get(i["sku"], "")
 
 
@@ -267,6 +264,16 @@ def manager_text(r, problems):
     return text
 
 
+def method(r):
+    decision = r["advice"]
+    if decision["mode"] == "ai" and decision.get("model") == LOCAL_MODEL:
+        scope = "для первых 15 товаров, для остальных действуют правила" if len(decision["actions"]) > 15 else "из проверенного списка"
+        return f"Локальный ИИ Qwen выбрал советы {scope}. Суммы и сроки бот рассчитал по таблице."
+    if decision["mode"] == "rules" and not decision["actions"]:
+        return "Нет задач или точек роста. Вызывать ИИ не потребовалось."
+    return MODES[decision["mode"]]
+
+
 def stats(r):
     text = (f'Продажи за {day(r)}\n\nСколько продали\n'
             f'{day(r, True)} — {cash(r["prev_revenue"])}, {orders(r["prev_orders"])}.\n'
@@ -287,7 +294,7 @@ def stats(r):
     text += (f'\n\nРасходы на рекламу — {cash(r["ads"])}\n{ad_share(r)}'
              '\n\nВыручка и прибыль\nВыручка — сумма продаж. Чтобы узнать прибыль, '
              'нужно вычесть закупку, доставку, комиссии и другие расходы. В файле есть только расходы на рекламу.'
-             '\n\nКак подготовлена сводка\n' + MODES[r["advice"]["mode"]])
+             '\n\nКак подготовлена сводка\n' + method(r))
     return text
 
 

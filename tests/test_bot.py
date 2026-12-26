@@ -8,6 +8,7 @@ from io import BytesIO, StringIO
 from pathlib import Path
 from unittest.mock import patch
 
+from advisor import LOCAL_MODEL
 from main import LIMIT, ROOT, save
 from telegram_bot import Bot
 
@@ -34,7 +35,7 @@ class TelegramTests(unittest.TestCase):
             self.assertTrue(request.endswith("/file/bot100:fake/documents/shop.csv"))
             return BytesIO(self.csv)
         self.sent.append(request)
-        return BytesIO(b'{"ok":true,"result":{"file_path":"documents/shop.csv"}}')
+        return BytesIO(b'{"ok":true,"result":{"file_path":"documents/shop.csv","message_id":19}}')
 
     @property
     def body(self):
@@ -52,6 +53,35 @@ class TelegramTests(unittest.TestCase):
     def upload(self):
         document = {"file_name": "shop.csv", "file_id": "file"}
         self.bot.handle({"message": {"chat": self.chat, "document": document}})
+
+    def test_local_progress_becomes_report_and_choices_are_reused(self):
+        self.bot.model = LOCAL_MODEL
+
+        def local(cases):
+            picks = {k: item["options"][0] for k, item in cases.items()}
+            return {"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(picks)}}]}
+
+        with patch("local_ai.query", side_effect=local) as choose:
+            self.upload()
+            self.assertIn("Готовлю сводку", json.loads(self.sent[-2].data)["text"])
+            self.assertTrue(self.sent[-1].full_url.endswith("/editMessageText"))
+            self.assertEqual(self.body["message_id"], 19)
+            self.assertIn("5 из 12", self.body["text"])
+            self.press(":owner")
+            self.press(":stats")
+            self.assertIn("Локальный ИИ Qwen", self.body["text"])
+            self.bot.handle({"message": {"chat": self.chat, "text": "/last"}})
+            choose.assert_called_once()
+
+    def test_invalid_csv_replaces_progress_without_model(self):
+        self.bot.model = LOCAL_MODEL
+        self.csv = b"wrong,headers"
+        with patch("local_ai.query") as choose:
+            self.upload()
+            choose.assert_not_called()
+        self.assertIn("Проверьте таблицу", self.body["text"])
+        self.assertEqual(self.body["message_id"], 19)
+        self.assertFalse(self.saved.exists())
 
     def test_pairing_and_sample(self):
         self.assertIsNone(self.bot.pin)

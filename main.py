@@ -10,7 +10,7 @@ import sys
 import time
 from pathlib import Path
 
-from advisor import DEFAULT_MODEL
+from advisor import DEFAULT_MODEL, LOCAL_MODEL
 from report import prepare, screen
 
 ROOT = Path(__file__).resolve().parent
@@ -38,13 +38,22 @@ def main():
     parser = argparse.ArgumentParser(description="MarketPulse · утренняя сводка")
     parser.add_argument("csv", type=Path, nargs="?", default=ROOT / "data/sales.csv")
     parser.add_argument("--bot", action="store_true", help="принимать файлы в Telegram")
-    parser.add_argument("--ai", action="store_true", help="разрешить вызов OpenAI для выбора действий")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--local", action="store_true", help="запустить локальную Qwen без API-ключа")
+    modes.add_argument("--ai", action="store_true", help="разрешить платный запрос к OpenAI")
     args = parser.parse_args()
     load_config()
     key = ""
     if args.ai:
         key = os.getenv("OPENAI_API_KEY") or getpass.getpass("Ключ OpenAI (Enter — продолжить без AI) ").strip()
-    model = os.getenv("OPENAI_MODEL") or DEFAULT_MODEL
+    model = LOCAL_MODEL if args.local else DEFAULT_MODEL
+    if args.ai:
+        model = os.getenv("OPENAI_MODEL") or DEFAULT_MODEL
+    if args.local:
+        from local_ai import MODEL, PYTHON
+        if not (MODEL.is_file() and PYTHON.is_file()):
+            raise ValueError("Сначала установите Qwen командой python local_ai.py --setup")
+        print("Режим — локальная Qwen. Платный API отключён.")
     if args.bot:
         from telegram_bot import Bot
         token = os.getenv("TELEGRAM_BOT_TOKEN") or getpass.getpass("Токен нового бота от @BotFather ").strip()
@@ -66,6 +75,9 @@ def main():
     for view in ("owner", "manager", "supply.5"):
         print(screen(r, view)[0], "\n" + "─" * 48)
     print(f"Анализ за {ms:.1f} мс · reports/latest.json")
+    if args.local or args.ai:
+        from report import method
+        print(method(r))
     if r["advice"]["usage"]:
         print("Токены", r["advice"]["usage"])
 

@@ -9,6 +9,7 @@ from hashlib import sha256
 from http.client import HTTPException
 from urllib.request import Request, urlopen
 
+from advisor import LOCAL_MODEL
 from engine import comparisons
 from report import prepare, screen
 from schedule import defaults, due, configure, mark_sent, parse_time
@@ -251,6 +252,7 @@ class Bot:
         command = cb.get("data", "")
         if cb:
             self.call("answerCallbackQuery", callback_query_id=cb["id"])
+        progress_id = None
         try:
             if command.startswith("cfg:") or (not cb and text.split(" ", 1)[0] in ("/settings", "/time")):
                 action = command[4:] if cb else "open"
@@ -290,17 +292,21 @@ class Bot:
                 return self.send(WELCOME, MENU)
             if len(data) > self.limit:
                 raise ValueError("Файл больше 1 МБ.")
+            if self.model == LOCAL_MODEL:
+                # Сводка заменит это сообщение, а не добавит ещё одно в чат.
+                status = self.send("Готовлю сводку…\nПроверяю заказы, рекламу и остатки.")
+                progress_id = status.get("message_id")
             report = prepare(data, self.key, self.model)
             if not cb:
                 report["version"] = sha256(json.dumps(report["items"], sort_keys=True).encode()
                                            + report["date"].encode()).hexdigest()
                 self.save(report, self.path("uploads"))
             self.save(report, dest)
-            self.display(report, "manager")
+            self.display(report, "manager", edit=progress_id)
         except ValueError as exc:
-            self.send(f"Проверьте таблицу\n{exc}\n\nИсправьте CSV и отправьте файл ещё раз.", MENU)
+            self.send(f"Проверьте таблицу\n{exc}\n\nИсправьте CSV и отправьте файл ещё раз.", MENU, progress_id)
         except OSError:
-            self.send("Проверьте доступ к файлам проекта и папке reports.")
+            self.send("Проверьте доступ к файлам проекта и папке reports.", edit=progress_id)
 
     def run(self):
         try:
