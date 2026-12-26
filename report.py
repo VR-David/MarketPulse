@@ -65,6 +65,19 @@ def day(r, previous=False):
     return f"{d.day} {MONTHS[d.month-1]}"
 
 
+def product_label(item, *, compact=False):
+    """В короткой кнопке при необходимости сокращаем только название."""
+    name, sku = item["name"], item["sku"]
+    if name == sku:
+        return sku
+    if compact and len(name) + 3 + len(sku) > 32:
+        room = 32 - len(sku) - 3
+        if room < 5:
+            return sku
+        name = name[:room-1].rstrip() + "…"
+    return f"{name} · {sku}"
+
+
 def ad_share(i):
     x = i["drr"]
     if x is None:
@@ -162,7 +175,7 @@ def contribution(r):
         return ""
     rest = round(r["revenue"] - r["prev_revenue"] - delta(top), 2)
     return (f'\n\nКак изменилась выручка по товарам\n'
-            f'{top["name"]} — {difference(delta(top))}.\n'
+            f'{product_label(top)} — {difference(delta(top))}.\n'
             f'Остальные товары вместе — {difference(rest)}.')
 
 
@@ -180,7 +193,7 @@ def owner_text(r, days):
             span = round(i["cover"], 2)
             state = "нет на складе" if not i["stock"] else (
                 f"хватит на {duration(span)}" if span >= 1 else "запаса меньше чем на день")
-            text += f'\n{i["name"]} — {state}.'
+            text += f'\n{product_label(i)} — {state}.'
         if len(rows) > 2:
             text += f"\nЕщё позиций с нехваткой — {len(rows)-2}."
         if any(v for _, _, v in rows):
@@ -202,7 +215,7 @@ def manager_text(r, problems):
     if len(problems) > 3:
         text += " Начните с трёх."
     for k, i in enumerate(problems[:3], 1):
-        text += f'\n\n{k}. {i["name"]}\n{summary(i)}\n{advice(r, i)}'
+        text += f'\n\n{k}. {product_label(i)}\n{summary(i)}\n{advice(r, i)}'
     return text
 
 
@@ -218,7 +231,7 @@ def stats(r):
         top = max(r["items"], key=lambda i: abs(i["revenue"] - i["prev_revenue"]))
         old, new = round(r["prev_revenue"] - top["prev_revenue"], 2), round(r["revenue"] - top["revenue"], 2)
         if top["revenue"] != top["prev_revenue"]:
-            text += (f'\n\nБольше всего изменилась выручка по товару «{top["name"]}»\n'
+            text += (f'\n\nБольше всего изменилась выручка по товару «{product_label(top)}»\n'
                      f'Было {cash(top["prev_revenue"])}, стало {cash(top["revenue"])}.\n'
                      f'Остальные товары вместе — с {cash(old)} до {cash(new)}.')
             if old and old != new:
@@ -273,7 +286,7 @@ def supply(r, days, page, explain=False):
     else:
         text = f'Поставка через {duration(days)}\nЭти товары закончатся раньше или уже закончились.'
     for i, qty, amount in rows[page*4:page*4+4]:
-        text += f'\n\n{i["name"]}\n'
+        text += f'\n\n{product_label(i)}\n'
         if explain:
             gap = days - i["cover"]
             daily = i["window_cents"] / (100 * i["window_days"])
@@ -333,7 +346,7 @@ def screen(r, view="manager"):
                 buttons.append([(f"Все задачи ({len(problems)})", "tasks.0")])
         if ideas:
             i = ideas[0]
-            text += f'\n\nЧто стали заказывать чаще\n{i["name"]} — {change_in_orders(i)}'
+            text += f'\n\nЧто стали заказывать чаще\n{product_label(i)} — {change_in_orders(i)}'
             if len(ideas) == 1:
                 buttons.append([("Что стоит продвигать?", f"item.{items.index(ideas[0])}")])
             else:
@@ -346,8 +359,8 @@ def screen(r, view="manager"):
         text = {"all": "Все товары", "tasks": "Что проверить", "ideas": "Что стоит продвигать"}[action]
         text += " · " + day(r) + "\nНажмите на название, чтобы увидеть расчёт и совет."
         for k, i in enumerate(pool[pos*6:pos*6+6], pos*6):
-            text += f'\n\n{k+1}. {i["name"]}\n{summary(i)}'
-            buttons.append([(f'{k+1}. {i["name"][:32]}', f"item.{items.index(i)}")])
+            text += f'\n\n{k+1}. {product_label(i)}\n{summary(i)}'
+            buttons.append([(f'{k+1}. {product_label(i, compact=True)}', f"item.{items.index(i)}")])
         buttons += page_nav(pos, len(pool), action)
     elif action == "item" and pos < len(items):
         text = detail(r, pos)

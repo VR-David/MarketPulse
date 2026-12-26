@@ -58,13 +58,41 @@ class Demonstration(unittest.TestCase):
     def test_plain_language_and_visible_decisions(self):
         for role in ("owner", "manager"):
             text, buttons = screen(self.r, role)
-            self.assertLess(len(text), 530)
-            self.assertNotRegex(text, "ДРР|SKU|атрибуци|LAMP-01|BOX-04|По правилам")
+            self.assertLess(len(text), 570)  # Короткая сводка с четырьмя артикулами.
+            self.assertNotRegex(text, "ДРР|SKU|атрибуци|По правилам")
             self.assertIn("полтора дня", text)
-            self.assertIn("Контейнеры для еды", text)
+            self.assertIn("Настольная лампа · LAMP-01", text)
+            self.assertIn("Контейнеры для еды · BOX-04", text)
             self.assertIn("Что стоит продвигать?", [title for row in buttons for title, _ in row])
         self.assertIn("Из каждых 100 ₽ выручки на рекламу ушло 12,3 ₽", screen(self.r, "stats")[0])
         self.assertIn("Деньги ещё не потеряны", screen(self.r, "math.5")[0])
+
+    def test_articles_in_list_buttons_and_product_cards(self):
+        for view in ("all.0", "all.1", "tasks.0", "ideas.0"):
+            text, rows = screen(self.r, view)
+            products = [(title, cmd) for row in rows for title, cmd in row if cmd.startswith("item.")]
+            self.assertTrue(products, view)
+            for title, cmd in products:
+                item = self.r["items"][int(cmd.split(".")[1])]
+                label = f'{item["name"]} · {item["sku"]}'
+                self.assertIn(label, text, view)
+                self.assertIn(label, title, view)
+                card = screen(self.r, cmd)[0]
+                self.assertEqual(card.splitlines()[:2], [item["name"], f'Артикул {item["sku"]}'])
+        for view in ("stats", "supply.5", "math.5"):
+            self.assertIn("Настольная лампа · LAMP-01", screen(self.r, view)[0], view)
+
+    def test_missing_name_shows_article_once(self):
+        r = prepare(b"date,sku,orders,revenue,ads,stock\n"
+                    b"2026-10-05,LAMP-01,10,10000,500,11\n"
+                    b"2026-10-06,LAMP-01,10,10000,500,1\n")
+        for view in ("owner", "manager", "all.0", "tasks.0", "item.0", "supply.5", "math.5"):
+            text, rows = screen(r, view)
+            self.assertEqual(text.count("LAMP-01"), 1, view)
+            for row in rows:
+                for title, command in row:
+                    if command == "item.0":
+                        self.assertEqual(title.count("LAMP-01"), 1, view)
 
     def test_scenario_follows_navigation(self):
         text, rows = screen(self.r, "supply.9")
