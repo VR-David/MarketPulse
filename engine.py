@@ -139,9 +139,11 @@ def _item(sku, rows):
     return {
         "sku": sku, "name": now.name, "orders": now.orders, "prev_orders": prev.orders,
         "baseline": float(baseline), "change": float(change) if change is not None else None,
-        "revenue": now.revenue / 100, "prev_revenue": prev.revenue / 100, "ads": now.ads / 100,
+        "revenue": now.revenue / 100, "prev_revenue": prev.revenue / 100,
+        "ads": now.ads / 100, "prev_ads": prev.ads / 100,
         "drr": 100 * now.ads / now.revenue if now.revenue else None,
-        "stock": now.stock, "avg": float(avg), "cover": float(cover) if cover is not None else None,
+        "stock": now.stock, "prev_stock": prev.stock,
+        "avg": float(avg), "cover": float(cover) if cover is not None else None,
         "price": cents / (100 * orders) if orders else 0,
         "flags": flags, "growth": growth,
         "window_days": n, "window_orders": orders, "window_cents": cents,
@@ -163,6 +165,30 @@ def analyze(data: bytes) -> dict:
         "drr": 100 * ads / revenue if revenue else None,
         "items": [_item(sku, [table[d][sku] for d in days[-3:]]) for sku in sorted(today)],
     }
+
+
+def comparisons(report: dict) -> dict:
+    """Сравнить два последних дня, сохранив индексы товаров в текущем отчёте."""
+    groups = {key: [] for key in ("available", "out", "ran_out", "restocked", "changed", "unchanged", "unknown")}
+    fields = ("orders", "revenue", "ads", "stock")
+    for index, item in enumerate(report["items"]):
+        stock = item["stock"]
+        groups["available" if stock > 0 else "out"].append(index)
+        previous_stock = item.get("prev_stock")
+        if previous_stock is not None:
+            if previous_stock > 0 and stock == 0:
+                groups["ran_out"].append(index)
+            elif previous_stock == 0 and stock > 0:
+                groups["restocked"].append(index)
+
+        # В старых отчётах нет вчерашних остатков и расходов на рекламу.
+        if any(item.get("prev_" + field) is None for field in fields):
+            groups["unknown"].append(index)
+        elif any(item[field] != item["prev_" + field] for field in fields):
+            groups["changed"].append(index)
+        else:
+            groups["unchanged"].append(index)
+    return groups
 
 
 def forecast(item: dict, days: int) -> tuple[int, float]:

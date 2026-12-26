@@ -4,33 +4,70 @@ import io
 import json
 import secrets
 import time
+from datetime import datetime, timedelta, date
+from hashlib import sha256
 from http.client import HTTPException
 from urllib.request import Request, urlopen
 
+from engine import comparisons
 from report import prepare, screen
+from schedule import defaults, due, configure, mark_sent, parse_time
+
+SETTINGS = ("Настройки", "cfg:open")
 
 MENU = [
     [("Посмотреть пример сводки", "demo:sales")],
     [("Обычный день", "demo:stable"), ("Лампы закончились", "demo:critical")],
     [("Пример ошибки в таблице", "demo:invalid")],
-    [("Скачать образец CSV", "sample")],
+    [("Скачать образец CSV", "sample"), SETTINGS],
 ]
 WELCOME = ("Что сегодня проверить в магазине?\n\n"
            "Пришлите таблицу с продажами и остатками в формате CSV до 1 МБ. "
            "Покажу, что скоро закончится и где стоит проверить рекламу.\n\n"
            "Нет таблицы под рукой?\nОткройте пример с 12 товарами. "
-           "Последнюю сводку можно вернуть командой /last.")
+           "Последнюю сводку можно вернуть командой /last.\n\n"
+           "Время уведомлений меняется в /settings.")
 
 
 def headings(text):
     """Telegram считает индексы в UTF-16. Названия из файла остаются обычным текстом."""
     offset, result = 0, []
+    def length(s):
+        return len(s.encode("utf-16-le")) // 2
+
     for block in text.split("\n\n"):
         first, newline, _ = block.partition("\n")
+        # У задач свой фон и полоса слева. Статус также дан словами.
+        if first.startswith(("🔴 ", "🟠 ", "🟡 ", "🟢 ", "Если ждать поставку ")):
+            result.append({"type": "blockquote", "offset": offset, "length": length(block)})
         if first and (offset == 0 or newline):
-            result.append({"type": "bold", "offset": offset, "length": len(first.encode("utf-16-le")) // 2})
-        offset += len(block.encode("utf-16-le")) // 2 + 2
+            title = first.split(" · ", 1)[0] if first.startswith(("🔴 ", "🟠 ", "🟡 ", "🟢 ")) else first
+            result.append({"type": "bold", "offset": offset, "length": length(title)})
+        offset += length(block) + 2
     return result
+
+
+def settings_screen(cfg, now, choose=False):
+    zone = now.strftime("%z")
+    offset = f"UTC{zone[:3]}:{zone[3:]}" if zone else "местное время"
+    if choose:
+        return (f"Во сколько присылать сводку?\nВремя компьютера · {offset}\n\n"
+                "Выберите время ниже. Для своего времени отправьте команду /time 09:30.",
+                [[(s, "cfg:" + s) for s in ("08:00", "09:00", "10:00")],
+                 [(s, "cfg:" + s) for s in ("11:00", "12:00", "13:00")],
+                 [("К настройкам", "cfg:open")]])
+    enabled, manager = cfg["enabled"], cfg["role"] == "manager"
+    status = "Включено" if enabled else "Выключено"
+    role = "Задачи менеджера" if manager else "Итоги для собственника"
+    note = ("Если свежей таблицы нет, напомню её прислать.\n"
+            "Оставьте бота запущенным и компьютер включённым." if enabled else
+            "Автоматические сообщения отключены. Таблицу можно прислать в любое время.")
+    text = (f'Утренняя сводка · {status}\nВремя — {cfg["time"]} · {offset}\n{role}\n\n' + note)
+    rows = [[("Изменить время", "cfg:time"), ("Отключить", "cfg:off") if enabled else ("Включить", "cfg:on")],
+            [("Получать итоги для собственника", "cfg:owner") if manager else
+             ("Получать задачи менеджера", "cfg:manager")],
+            [("Проверить сейчас", "cfg:preview")], [("К сводке", "cfg:back")]]
+    return text, rows
 
 
 class TelegramError(Exception):
@@ -43,6 +80,8 @@ class Bot:
         self.chat, self.root, self.key, self.model = chat, root, key, model
         self.save, self.limit = save, limit
         self.pin = secrets.token_hex(6) if not chat else None
+        self.settings = None
+        self.retry_after = 0
 
     def call(self, method, **body):
         req = Request(self.base + method, json.dumps(body).encode(), {"Content-Type": "application/json"})
@@ -107,10 +146,92 @@ class Bot:
         writer.writerows(rows)
         return stream.getvalue().encode()
 
-    def display(self, report, view, edit=None):
+    def path(self, folder=""):
+        return self.root / "reports" / folder / f"{self.chat}.json"
+
+    def config(self, now):
+        if self.settings is None:
+            path = self.path("settings")
+            if path.exists():
+                self.settings = json.loads(path.read_text("utf-8"))
+            else:
+                self.store_config(defaults(now))
+        return self.settings
+
+    def store_config(self, value):
+        self.save(value, self.path("settings"))
+        self.settings = value
+
+    def preferences(self, action, now, edit=None, current_text=""):
+        cfg = self.config(now)
+        if action == "preview":
+            return self.morning(now, preview=True)
+        if action == "back":
+            if not self.path().exists():
+                return self.send(WELCOME, MENU, edit)
+            report = json.loads(self.path().read_text("utf-8"))
+            return self.display(report, cfg["role"], edit)
+        if action not in ("open", "time"):
+            try:
+                if action in ("on", "off"):
+                    cfg = configure(cfg, now, enabled=action == "on")
+                elif action in ("manager", "owner"):
+                    cfg = configure(cfg, now, role=action)
+                else:
+                    cfg = configure(cfg, now, at=action)
+            except ValueError as exc:
+                return self.send(str(exc) + " Например, /time 09:30.", [[SETTINGS]])
+            self.store_config(cfg)
+        text, rows = settings_screen(cfg, now, action == "time")
+        if text != current_text:
+            self.send(text, rows, edit)
+
+    def morning(self, now, preview=False):
+        """Примеры не подменяют загруженный пользователем CSV."""
+        cfg = self.config(now)
+        path = self.path("uploads")
+        report = json.loads(path.read_text("utf-8")) if path.exists() else None
+        title = "Пробное уведомление" if preview else "Утренняя сводка"
+        if report is None:
+            text = f"{title}\n\nСвежей таблицы нет. Пришлите CSV за последние дни — я сравню продажи и остатки."
+            self.send(text, [[("Посмотреть учебный пример", "demo:sales")],
+                             [("Скачать образец CSV", "sample")], [SETTINGS]])
+            return None
+        date_of_data = date.fromisoformat(report["date"])
+        fresh = now.date() - timedelta(days=1) <= date_of_data <= now.date()
+        if not fresh or cfg.get("last_data") == report["version"]:
+            text = (f'{title}\n\nСвежих данных нет\nПоследний отчёт за {date_of_data:%d.%m.%Y}. '
+                    "Пришлите новую таблицу, чтобы проверить, что изменилось.")
+            if date_of_data > now.date():
+                text = f'{title}\n\nВ таблице будущая дата {date_of_data:%d.%m.%Y}. Проверьте её и пришлите CSV заново.'
+            self.send(text, [[("Открыть прошлый отчёт", "u" + report["id"] + ":" + cfg["role"])], [SETTINGS]])
+            return None
+        groups = comparisons(report)
+        delta = (f'Изменились — {len(groups["changed"])}   ·   Без изменений — {len(groups["unchanged"])}'
+                 if not groups["unknown"] else "Чтобы сравнить дни, обновите таблицу.")
+        self.display(report, cfg["role"], upload=True, prefix=title + "\n" + delta + "\n\n")
+        return report["version"]
+
+    def tick(self, now):
+        if not self.chat or not due(self.config(now), now) or time.monotonic() < self.retry_after:
+            return
+        self.retry_after = time.monotonic() + 60
+        version = self.morning(now)
+        # Сетевой сбой выше не отмечает день как отправленный.
+        sent = mark_sent(self.settings, now)
+        if version:
+            sent["last_data"] = version
+        self.settings = sent
+        self.store_config(sent)
+        self.retry_after = 0
+
+    def display(self, report, view, edit=None, *, upload=False, prefix=""):
         text, rows = screen(report, view)
-        rows = [[(label, report["id"] + ":" + command) for label, command in row] for row in rows]
-        self.send(text, rows, edit)
+        key = ("u" if upload else "") + report["id"] + ":"
+        rows = [[(label, key + command) for label, command in row] for row in rows]
+        if view.split("~")[0] in ("owner", "manager"):
+            rows[-2].append(SETTINGS)
+        self.send(prefix + text, rows, edit)
 
     def handle(self, update):
         cb = update.get("callback_query", {})
@@ -127,11 +248,20 @@ class Bot:
             if not self.chat and text == "/start":
                 self.call("sendMessage", chat_id=chat["id"], text="Отправьте команду подключения из консоли.")
             return
-        dest = self.root / "reports" / f"{self.chat}.json"
         command = cb.get("data", "")
         if cb:
             self.call("answerCallbackQuery", callback_query_id=cb["id"])
         try:
+            if command.startswith("cfg:") or (not cb and text.split(" ", 1)[0] in ("/settings", "/time")):
+                action = command[4:] if cb else "open"
+                if not cb and text.startswith("/time"):
+                    try:
+                        action = parse_time(text.partition(" ")[2])
+                    except ValueError:
+                        return self.send("Укажите часы и минуты, например /time 09:30.", [[SETTINGS]])
+                return self.preferences(action, datetime.now().astimezone(), msg.get("message_id") if cb else None, text)
+            upload = command.startswith("u") and ":" in command
+            dest = self.path("uploads" if upload else "")
             if command == "sample":
                 return self.sample()
             if "document" in msg and not cb:
@@ -143,12 +273,12 @@ class Bot:
                     return self.send("Сначала загрузите CSV или выберите пример.", MENU)
                 report = json.loads(dest.read_text("utf-8"))
                 if command:
-                    rid, _, view = command.partition(":")
+                    rid, _, view = command.removeprefix("u").partition(":")
                     if rid != report["id"]:
                         return self.send("Это предыдущий разбор. Открыть актуальный — /last.")
                     if screen(report, view)[0] == text:
                         return
-                    return self.display(report, view, msg["message_id"])
+                    return self.display(report, view, msg["message_id"], upload=upload)
                 view = "manager"
                 if text.startswith("/supply"):
                     parts = text.split()
@@ -161,6 +291,10 @@ class Bot:
             if len(data) > self.limit:
                 raise ValueError("Файл больше 1 МБ.")
             report = prepare(data, self.key, self.model)
+            if not cb:
+                report["version"] = sha256(json.dumps(report["items"], sort_keys=True).encode()
+                                           + report["date"].encode()).hexdigest()
+                self.save(report, self.path("uploads"))
             self.save(report, dest)
             self.display(report, "manager")
         except ValueError as exc:
@@ -179,7 +313,12 @@ class Bot:
         offset = 0
         while True:
             try:
-                updates = self.call("getUpdates", offset=offset, timeout=25,
+                now = datetime.now().astimezone()
+                try:
+                    self.tick(now)
+                except (OSError, ValueError, KeyError):
+                    print("Не удалось прочитать или сохранить расписание. Проверьте папку reports.")
+                updates = self.call("getUpdates", offset=offset, timeout=min(25, 60 - now.second),
                                     allowed_updates=["message", "callback_query"])
                 for update in updates:
                     offset = update["update_id"] + 1

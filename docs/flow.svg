@@ -49,7 +49,7 @@
     <path d="M22 158H255" stroke="#3b6467"/>
     <text x="22" y="198" class="h white">Менеджер</text>
     <text x="22" y="229" class="sub">Три первых действия,</text><text x="22" y="253" class="sub">товары и расчёты</text>
-    <text x="22" y="292" style="fill:#8de5cc;font-size:15px">Роль меняется кнопкой</text>
+    <text x="22" y="292" style="fill:#8de5cc;font-size:15px">По запросу и в 10:00 каждый день</text>
   </g>
   <g transform="translate(36 326)">
     <rect width="769" height="100" rx="15" fill="#e1efeb"/>

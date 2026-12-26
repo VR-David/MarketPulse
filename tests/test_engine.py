@@ -1,7 +1,7 @@
 import json
 import unittest
 
-from engine import analyze, forecast
+from engine import analyze, comparisons, forecast
 
 
 HEADER = "date,sku,orders,revenue,ads,stock\n"
@@ -69,6 +69,41 @@ class AnalysisTests(unittest.TestCase):
         item = product("1,100,0,3", "3,600,0,0")
         self.assertEqual(item["price"], 175)
         self.assertEqual(forecast(item, 1), (2, 350))
+
+
+class ComparisonTests(unittest.TestCase):
+    def test_stock_transitions_follow_report_order(self):
+        rows = ("2026-10-04,A,0,0,0,5\n2026-10-05,A,0,0,0,0\n"
+                "2026-10-04,B,0,0,0,0\n2026-10-05,B,0,0,0,0\n"
+                "2026-10-04,C,0,0,0,0\n2026-10-05,C,0,0,0,9\n")
+        report = analyze((HEADER + rows).encode())
+        report["items"].reverse()
+        original = json.dumps(report)
+        self.assertEqual(comparisons(report), {
+            "available": [0], "out": [1, 2], "ran_out": [2], "restocked": [0],
+            "changed": [0, 2], "unchanged": [1], "unknown": [],
+        })
+        self.assertEqual(json.dumps(report), original)
+
+    def test_each_field_compared_to_yesterday_only(self):
+        previous = "10,500,40.12,60"
+        variants = [previous, "11,500,40.12,60", "10,500.01,40.12,60", "10,500,40.13,60", "10,500,40.12,59"]
+        items = [product("1,50,5,80", previous, row) for row in variants]
+        self.assertEqual(items[0]["prev_ads"], 40.12)
+        self.assertEqual(items[0]["prev_stock"], 60)
+        groups = comparisons({"items": items})
+        self.assertEqual(groups["changed"], [1, 2, 3, 4])
+        self.assertEqual(groups["unchanged"], [0])
+        self.assertEqual(groups["restocked"], [])
+
+    def test_legacy_report_keeps_current_stock_without_inventing_history(self):
+        items = [product("0,0,0,5", "0,0,0,0"), product("0,0,0,0", "0,0,0,5")]
+        for item in items:
+            del item["prev_stock"], item["prev_ads"]
+        self.assertEqual(comparisons({"items": items}), {
+            "available": [1], "out": [0], "ran_out": [], "restocked": [],
+            "changed": [], "unchanged": [], "unknown": [0, 1],
+        })
 
 
 class CsvTests(unittest.TestCase):

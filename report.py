@@ -3,7 +3,7 @@ from datetime import date
 from secrets import token_hex
 
 from advisor import DEFAULT_MODEL, OPTIONS, advise
-from engine import analyze, forecast
+from engine import analyze, comparisons, forecast
 
 
 LEVELS = tuple(OPTIONS)
@@ -159,6 +159,47 @@ def revenue_change(r):
     return f'На {cash(abs(amount))}{percent} {direction}, чем {day(r, True)}.'
 
 
+def inventory_line(r):
+    groups = comparisons(r)
+    return f'В наличии — {len(groups["available"])}   ·   Нет на складе — {len(groups["out"])}'
+
+
+def changes(r):
+    g = comparisons(r)
+    text = (f'Что изменилось · {day(r, True)} → {day(r)}\n'
+            f'В наличии — {len(g["available"])}   ·   Нет на складе — {len(g["out"])}')
+    if g["unknown"]:
+        text += "\n\nНе хватает данных за прошлый день. Пришлите CSV заново для сравнения."
+    else:
+        text += (f'\n\nИзменились — {len(g["changed"])}   ·   Без изменений — {len(g["unchanged"])}\n'
+                 'Сравнили остатки, заказы, выручку и расходы на рекламу.')
+        for field, heading in (("ran_out", "Закончились"), ("restocked", "Снова в наличии")):
+            ids = g[field]
+            if ids:
+                text += f'\n\n{heading} · {len(ids)}\n' + "\n".join(product_label(r["items"][n]) for n in ids[:3])
+                if len(ids) > 3:
+                    text += f'\nЕщё {len(ids) - 3} в списке ниже.'
+        if not g["ran_out"] and not g["restocked"]:
+            text += "\n\nСписок товаров в наличии за день не изменился."
+    buttons = []
+    for key, name in (("changed", "Изменились"), ("unchanged", "Без изменений"),
+                      ("out", "Нет на складе"), ("available", "В наличии")):
+        if g[key]:
+            buttons.append([(f'{name} ({len(g[key])})', f'{key}.0')])
+    return text, buttons
+
+
+def difference_line(i):
+    labels = {"stock": "Остаток", "orders": "Заказы", "revenue": "Выручка", "ads": "Реклама"}
+    lines = []
+    for key, label in labels.items():
+        old, new = i["prev_" + key], i[key]
+        if old != new:
+            fmt = cash if key in ("ads", "revenue") else num
+            lines.append(f'{label}  {fmt(old)} → {fmt(new)}')
+    return "\n".join(lines) or f'Остаток {i["stock"]} шт. · {orders(i["orders"])}'
+
+
 def contribution(r):
     def delta(i):
         return round(i["revenue"] - i["prev_revenue"], 2)
@@ -174,9 +215,8 @@ def contribution(r):
     if not delta(top):
         return ""
     rest = round(r["revenue"] - r["prev_revenue"] - delta(top), 2)
-    return (f'\n\nКак изменилась выручка по товарам\n'
-            f'{product_label(top)} — {difference(delta(top))}.\n'
-            f'Остальные товары вместе — {difference(rest)}.')
+    return (f'\n{product_label(top)} — {difference(delta(top))}.\n'
+            f'Остальные товары — {difference(rest)}.')
 
 
 def risk_total(rows):
@@ -184,7 +224,7 @@ def risk_total(rows):
 
 
 def owner_text(r, days):
-    text = (f'Собственник · {day(r)}\n\nВыручка за день — {cash(r["revenue"])}\n'
+    text = (f'Собственник · {day(r)}\n{inventory_line(r)}\n\nВыручка за день — {cash(r["revenue"])}\n'
             f'{revenue_change(r)}' + contribution(r))
     rows = shortages(r, days)
     if rows:
@@ -193,7 +233,8 @@ def owner_text(r, days):
             span = round(i["cover"], 2)
             state = "нет на складе" if not i["stock"] else (
                 f"хватит на {duration(span)}" if span >= 1 else "запаса меньше чем на день")
-            text += f'\n{product_label(i)} — {state}.'
+            mark = "🔴" if not i["stock"] else "🟠"
+            text += f'\n{mark} {product_label(i)} — {state}.'
         if len(rows) > 2:
             text += f"\nЕщё позиций с нехваткой — {len(rows)-2}."
         if any(v for _, _, v in rows):
@@ -207,15 +248,22 @@ def owner_text(r, days):
 
 
 def manager_text(r, problems):
-    text = f'Менеджер · {day(r)}'
+    text = f'Менеджер · {day(r)}\n{inventory_line(r)}'
     if not problems:
-        return text + "\n\nСрочных задач нет. Заказы, расходы на рекламу и остатки в пределах заданных условий."
+        return text + "\n\nСрочных задач нет. Достаточно проверить следующую выгрузку."
     count = len(r["items"])
     text += f'\nНужно проверить {len(problems)} из {count} товаров.' if count > 1 else "\nПроверьте этот товар."
-    if len(problems) > 3:
-        text += " Начните с трёх."
-    for k, i in enumerate(problems[:3], 1):
-        text += f'\n\n{k}. {product_label(i)}\n{summary(i)}\n{advice(r, i)}'
+    for i in problems[:3]:
+        marker, fact = "🟡", summary(i)
+        if "sold_out" in i["flags"]:
+            marker, fact = "🔴", "Нет на складе."
+        elif "critical" in i["flags"]:
+            marker = "🟠"
+            if i["cover"] >= 1:
+                fact = f'{i["stock"]} шт. хватит на {duration(round(i["cover"], 2))}.'
+        elif "ad_waste" in i["flags"] and not i["orders"]:
+            fact = f'На рекламу ушло {cash(i["ads"])}, заказов нет.'
+        text += f'\n\n{marker} {product_label(i)}\n{fact}\n{advice(r, i)}'
     return text
 
 
@@ -346,14 +394,31 @@ def screen(r, view="manager"):
                 buttons.append([(f"Все задачи ({len(problems)})", "tasks.0")])
         if ideas:
             i = ideas[0]
-            text += f'\n\nЧто стали заказывать чаще\n{product_label(i)} — {change_in_orders(i)}'
+            text += (f'\n\n🟢 {product_label(i)}\n{orders(i["orders"])}. '
+                     f'На {num(i["change"])}% больше среднего за 2 дня.')
             if len(ideas) == 1:
                 buttons.append([("Что стоит продвигать?", f"item.{items.index(ideas[0])}")])
             else:
                 buttons.append([("Что стоит продвигать?", "ideas.0")])
         buttons.append([("Хватит ли запаса?", f"supply.{days}"), ("Все товары", "all.0")])
+        buttons.append([("Что изменилось?", "changes")])
         if r["advice"]["mode"] == "fallback":
             text += "\n\nИИ недоступен. Бот выбрал советы по правилам магазина."
+    elif action == "changes":
+        text, buttons = changes(r)
+    elif action in ("changed", "unchanged", "available", "out"):
+        ids = comparisons(r)[action]
+        title = {"changed": "Изменились", "unchanged": "Без изменений",
+                 "out": "Нет на складе", "available": "В наличии"}[action]
+        dates = f'{day(r, True)} → {day(r)}' if action in ("changed", "unchanged") else day(r)
+        text = f'{title} · {dates}'
+        for index in ids[pos*4:pos*4+4]:
+            i = items[index]
+            line = difference_line(i) if action in ("changed", "unchanged") else stock_fact(i)
+            text += f'\n\n{product_label(i)}\n{line}'
+            buttons.append([(product_label(i, compact=True), f"item.{index}")])
+        buttons += page_nav(pos, len(ids), action, size=4)
+        buttons.append([("К изменениям", "changes")])
     elif action in ("all", "tasks", "ideas"):
         pool = {"all": items, "tasks": problems, "ideas": ideas}[action]
         text = {"all": "Все товары", "tasks": "Что проверить", "ideas": "Что стоит продвигать"}[action]

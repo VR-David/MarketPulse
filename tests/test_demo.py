@@ -38,6 +38,21 @@ class Demonstration(unittest.TestCase):
         self.assertFalse(r["advice"]["actions"])
         self.assertFalse(shortages(r, 7))
         self.assertIn("Срочных задач нет", screen(r)[0])
+        self.assertIn("Без изменений — 2", screen(r, "changes")[0])
+        self.assertIn("LAMP-01", screen(r, "unchanged.0")[0])
+        self.assertNotIn("LAMP-01", screen(r, "changed.0")[0])
+
+    def test_change_detail_and_status_blocks(self):
+        summary = screen(self.r, "manager")[0]
+        data = summary.encode("utf-16-le")
+        blocks = [data[e["offset"]*2:(e["offset"]+e["length"])*2].decode("utf-16-le")
+                  for e in headings(summary) if e["type"] == "blockquote"]
+        self.assertEqual(len(blocks), 4)
+        self.assertIn("TOWEL-02", blocks[0])
+        self.assertIn("BOX-04", blocks[-1])
+        self.assertIn("Остаток  10 → 0", screen(self.r, "changed.0")[0])
+        self.assertIn("Закончились · 1", screen(self.r, "changes")[0])
+        self.assertNotIn("LAMP-01", screen(self.r, "out.0")[0])
 
     def test_every_button_after_save(self):
         report = json.loads(json.dumps(self.r))
