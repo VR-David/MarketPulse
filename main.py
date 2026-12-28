@@ -41,7 +41,13 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--local", action="store_true", help="запустить локальную Qwen без API-ключа")
     modes.add_argument("--ai", action="store_true", help="разрешить платный запрос к OpenAI")
+    parser.add_argument("--chatgpt", action="store_true", help="вопросы по сводке через подписку ChatGPT")
+    parser.add_argument("--ask", metavar="ВОПРОС", help="проверить вопрос к CSV через вход ChatGPT")
     args = parser.parse_args()
+    if args.ask is not None and (args.bot or args.ai):
+        parser.error("--ask запускается без --bot и --ai")
+    if args.chatgpt and (not args.bot or args.ai):
+        parser.error("Для вопросов используйте --chatgpt --bot без --ai")
     load_config()
     key = ""
     if args.ai:
@@ -62,7 +68,7 @@ def main():
             raise ValueError("Нужен токен Telegram-бота.")
         if chat and not (chat.isascii() and chat.isdigit() and int(chat) > 0):
             raise ValueError("TELEGRAM_CHAT_ID должен быть ID личного чата.")
-        Bot(token, int(chat) if chat else None, ROOT, key, model, save, LIMIT).run()
+        Bot(token, int(chat) if chat else None, ROOT, key, model, save, LIMIT, chatgpt_enabled=args.chatgpt).run()
         return
     with args.csv.open("rb") as f:
         data = f.read(LIMIT+1)
@@ -70,6 +76,17 @@ def main():
         raise ValueError("Нужен CSV до 1 МБ.")
     start = time.perf_counter()
     r = prepare(data, key, model)
+    if args.ask is not None:
+        import chatgpt
+        import questions
+        question = args.ask.strip()
+        if not 1 <= len(question) <= questions.LIMIT:
+            parser.error(f"Введите вопрос длиной до {questions.LIMIT} символов.")
+        try:
+            print(questions.answer(r, question, chatgpt.classify(question)))
+        except (chatgpt.Unavailable, questions.Clarify) as exc:
+            sys.exit(str(exc))
+        return
     ms = (time.perf_counter() - start) * 1000
     save(r, ROOT / "reports/latest.json")
     for view in ("owner", "manager", "supply.5"):

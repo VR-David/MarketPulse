@@ -9,9 +9,11 @@ from hashlib import sha256
 from http.client import HTTPException
 from urllib.request import Request, urlopen
 
+import chatgpt
+import questions
 from advisor import LOCAL_MODEL
 from engine import comparisons
-from report import prepare, screen
+from report import day, prepare, screen
 from schedule import defaults, due, configure, mark_sent, parse_time
 
 SETTINGS = ("Настройки", "cfg:open")
@@ -76,13 +78,15 @@ class TelegramError(Exception):
 
 
 class Bot:
-    def __init__(self, token, chat, root, key, model, save, limit):
+    def __init__(self, token, chat, root, key, model, save, limit, *, chatgpt_enabled=False):
         self.base = "https://api.telegram.org/bot" + token + "/"
         self.chat, self.root, self.key, self.model = chat, root, key, model
         self.save, self.limit = save, limit
         self.pin = secrets.token_hex(6) if not chat else None
         self.settings = None
         self.retry_after = 0
+        self.chatgpt_enabled = chatgpt_enabled
+        self.pending_question = None
 
     def call(self, method, **body):
         req = Request(self.base + method, json.dumps(body).encode(), {"Content-Type": "application/json"})
@@ -232,7 +236,46 @@ class Bot:
         rows = [[(label, key + command) for label, command in row] for row in rows]
         if view.split("~")[0] in ("owner", "manager"):
             rows[-2].append(SETTINGS)
+            if self.chatgpt_enabled:
+                rows.insert(-1, [("Спросить ChatGPT", key + "ask")])
         self.send(prefix + text, rows, edit)
+
+    def ask(self, key, question="", edit=None):
+        if not self.chatgpt_enabled:
+            return self.send("Вопросы выключены. Запустите бота с --chatgpt. Сводка доступна по /last.")
+        path = self.path("uploads" if key.startswith("u") else "")
+        if not path.exists():
+            return self.send("Сначала загрузите CSV или откройте пример.", MENU)
+        try:
+            report = json.loads(path.read_text("utf-8"))
+            actual = ("u" if key.startswith("u") else "") + report["id"]
+        except (OSError, ValueError, KeyError, TypeError):
+            return self.send("Не удалось открыть сводку. Загрузите CSV ещё раз.", MENU)
+        if key and key != actual:
+            return self.send("Сводка уже обновилась. Откройте /last и задайте вопрос заново.")
+        back = [("К сводке", actual + ":manager"), ("Все товары", actual + ":all.0")]
+        if not question or len(question) > questions.LIMIT:
+            self.pending_question = actual
+            title = (f"Спросить ChatGPT · {day(report)}" if not question else
+                     f"Сократите вопрос до {questions.LIMIT} символов")
+            return self.send(title + "\n\nНапишите вопрос о товарах следующим сообщением. "
+                             "Можно указать название или артикул и сравнить два срока поставки.\n\n"
+                             "Пример\nХватит ли ламп, если поставка через 4 дня?\n\n"
+                             "В OpenAI уйдёт только текст вопроса. Файл останется у бота. "
+                             "Используется лимит подписки ChatGPT.",
+                             [[(label, actual + ":ask." + code)] for code, label in questions.EXAMPLES.items()]
+                             + [back], edit)
+        # Отдельное сообщение позволяет вернуться к исходному вопросу в истории.
+        status = self.send("Разбираю вопрос…\nПроверяю данные сводки за " + day(report) + ".")
+        try:
+            result = chatgpt.classify(question)
+            text = questions.answer(report, question, result)
+            text += f"\n\nGPT-6 Luna · Данные за {day(report)}"
+        except questions.Clarify as exc:
+            text = "Уточните вопрос\n" + str(exc)
+        except chatgpt.Unavailable as exc:
+            text = "Вопросы временно недоступны\n" + str(exc) + "\nСводка и карточки работают без ChatGPT."
+        return self.send(text, [[("Задать ещё вопрос", actual + ":ask")], back], status.get("message_id"))
 
     def handle(self, update):
         cb = update.get("callback_query", {})
@@ -252,6 +295,18 @@ class Bot:
         command = cb.get("data", "")
         if cb:
             self.call("answerCallbackQuery", callback_query_id=cb["id"])
+        # Разрешение отправить текст действует только для одного следующего сообщения
+        # и только для открытой сводки. Любая навигация отменяет ожидание.
+        pending, self.pending_question = self.pending_question, None
+        key, _, action = command.partition(":")
+        if cb and (action == "ask" or action.startswith("ask.")):
+            example = questions.EXAMPLES.get(action.removeprefix("ask."), "")
+            return self.ask(key, example, msg.get("message_id"))
+        if not cb and "document" not in msg and text:
+            if text == "/ask" or text.startswith("/ask "):
+                return self.ask("", text[4:].strip())
+            if pending and not text.startswith("/"):
+                return self.ask(pending, text)
         progress_id = None
         try:
             if command.startswith("cfg:") or (not cb and text.split(" ", 1)[0] in ("/settings", "/time")):

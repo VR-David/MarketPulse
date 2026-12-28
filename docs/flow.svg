@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1160" height="465" viewBox="0 0 1160 465" role="img" aria-labelledby="title description">
   <title id="title">MarketPulse. От файла до двух сводок в Telegram</title>
-  <desc id="description">Бот получает CSV, Python проверяет таблицу и рассчитывает метрики. Модель может выбрать действие из списка. Последний отчёт хранится в локальном JSON. Кнопки переключают две роли без нового вызова модели.</desc>
+  <desc id="description">Бот получает CSV, Python проверяет таблицу и рассчитывает метрики. Qwen может выбрать действие из списка. Последний отчёт хранится в локальном JSON. По запросу ChatGPT выделяет из вопроса товар и сроки, а Python проверяет их и отвечает по отчёту.</desc>
   <defs>
     <marker id="arrow" markerWidth="7" markerHeight="7" refX="5" refY="3" orient="auto"><path d="M0 0 6 3 0 6z" fill="#739396"/></marker>
     <style>
@@ -53,8 +53,8 @@
   </g>
   <g transform="translate(36 326)">
     <rect width="769" height="100" rx="15" fill="#e1efeb"/>
-    <text x="20" y="32" class="eyebrow">ЛОКАЛЬНЫЙ ИИ   /   БЕЗ ОПЛАТЫ API</text>
-    <text x="20" y="60" class="b">Qwen выбирает действие на компьютере. Python проверяет каждый ответ.</text>
-    <text x="20" y="84" class="b">Если модель отключена или ответ не прошёл проверку, действуют правила.</text>
+    <text x="20" y="30" class="eyebrow">ПО ЖЕЛАНИЮ   /   ДВА ПРИМЕНЕНИЯ ИИ</text>
+    <text x="20" y="58" class="b">Для сводки Qwen выбирает совет на компьютере. Python проверяет его.</text>
+    <text x="20" y="83" class="b">Для вопроса ChatGPT определяет товар и сроки. Python отвечает по отчёту.</text>
   </g>
 </svg>
