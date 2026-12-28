@@ -1,6 +1,6 @@
 # MarketPulse · утренняя сводка магазина в Telegram
 
-**[Видео с озвучкой · 2:53](https://github.com/user-attachments/assets/29b94e3c-1b54-462a-965d-8e4a54121aa5)** — от загрузки CSV до сравнения сроков поставки через ChatGPT.
+**Видео · 2:53** — от загрузки CSV до сравнения сроков поставки через ChatGPT. Включите звук в плеере, чтобы услышать пояснения.
 
 https://github.com/user-attachments/assets/29b94e3c-1b54-462a-965d-8e4a54121aa5
 
